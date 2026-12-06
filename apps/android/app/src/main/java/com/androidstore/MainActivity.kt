@@ -97,6 +97,7 @@ private fun StoreHome() {
     var selectedApp by remember { mutableStateOf<StoreApp?>(null) }
     var selectedTab by remember { mutableStateOf(0) }
     var loading by remember { mutableStateOf(false) }
+    var testingConnection by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var token by remember { mutableStateOf(api.token) }
     var subscription by remember { mutableStateOf<StoreSubscription?>(null) }
@@ -176,14 +177,27 @@ private fun StoreHome() {
                 item {
                     PanelCard {
                         Text("رابط خادم المتجر", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        Text("أدخل رابط API المنشور باستخدام HTTPS. لا تستخدم رابطاً غير موثوق.", color = Muted, fontSize = 12.sp)
-                        OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("https://api.example.com") })
+                        Text("أدخل عنوان API الأساسي فقط، مثل https://api.example.com — لا تضف /api أو /health أو مساراً بعد النطاق.", color = Muted, fontSize = 12.sp)
+                        OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("https://your-api-domain.example") })
                         Button(onClick = {
-                            api.saveBaseUrl(baseUrl)
-                            message = "تم حفظ رابط الخادم."
-                            scope.launch { refreshApps("") }
-                        }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(13.dp)) { Text("حفظ والاتصال") }
-                        Text("إصدار التطبيق: 0.2.0 • اتصال HTTPS فقط", color = Muted, fontSize = 11.sp)
+                            scope.launch {
+                                testingConnection = true
+                                try {
+                                    val serverTime = api.testConnection(baseUrl)
+                                    api.saveBaseUrl(baseUrl.trim().trimEnd('/'))
+                                    message = "تم اختبار Android Store API بنجاح. وقت الخادم: " + serverTime
+                                    refreshApps("")
+                                } catch (e: Exception) {
+                                    apps = emptyList()
+                                    message = e.message ?: "فشل الاتصال. لم يتم حفظ الرابط."
+                                } finally {
+                                    testingConnection = false
+                                }
+                            }
+                        }, enabled = !testingConnection, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(13.dp)) {
+                            Text(if (testingConnection) "جارٍ اختبار الخادم…" else "اختبار الاتصال وحفظ الرابط")
+                        }
+                        Text("لن يتم حفظ الرابط إلا بعد نجاح فحص /health. إصدار التطبيق: 0.2.1", color = Muted, fontSize = 11.sp)
                     }
                 }
                 item {
