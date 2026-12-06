@@ -1,25 +1,43 @@
-# Android Store — Supabase
+# Android Store — Supabase deployment
 
-Dedicated Supabase project for Android Store only.
+The Android Store backend uses the existing Supabase project named **Ai-kom** as its database host. The old AI-council application tables and triggers were removed from the database; the GitHub repository named Ai-kom was not changed.
 
-- Project name: AndroidStore
-- Project ref: lyufznmtqhkmztlusggo
-- Region: eu-central-1 (Frankfurt)
-- API URL: https://lyufznmtqhkmztlusggo.supabase.co
-- Private Storage bucket: android-store
-- Allowed upload MIME type: application/vnd.android.package-archive
-- Maximum object size: 500 MiB
+- Supabase project ref: `oiqoylfqlmgubgxugvxb`
+- Region: `eu-central-1` (Frankfurt)
+- Project URL: `https://oiqoylfqlmgubgxugvxb.supabase.co`
+- Dedicated PostgreSQL schema: `android_store`
+- Private Storage bucket: `android-store`
+- Maximum APK object size: 500 MiB
+- Allowed upload MIME type: `application/vnd.android.package-archive`
 
-## Database setup
-The initial schema is deployed in the Supabase project. It contains user and role records, subscription plans, activation-code batches and hashes, subscriptions, app categories and metadata, app versions, sources, downloads, favorites, notifications, audit logs, and security logs.
+## Database isolation
 
-All 17 public tables have Row Level Security enabled. Direct table access is revoked from the anon and authenticated API roles. The trusted backend must perform privileged operations server-side; never ship a service-role key or database password in the Android app or admin browser bundle.
+All store tables live in `android_store`, not `public`. The API sets PostgreSQL `search_path=android_store,public` and uses the schema's own account, role, app catalogue, subscriptions, activation-code, download, source, audit, and security tables. All store tables have RLS enabled; direct access for `anon` and `authenticated` is revoked. Only the trusted API server should perform privileged operations.
 
-## Storage
-The `android-store` bucket is private. APK files must be uploaded and downloaded by the trusted backend using short-lived signed URLs. Do not make this bucket public.
+The schema currently contains 16 tables. Weekly, monthly, and annual plans are seeded as 7, 30, and 365 days. The API uses its own account records in `android_store.users`; it does not use or modify the Supabase Auth user directory.
 
-## Runtime integration status
-The existing Fastify API currently uses the `pg` driver and a `DATABASE_URL`. The Supabase project and schema are provisioned, but the deployed API still needs its private Supabase Postgres connection string/password configured in the server's secret environment before end-to-end app sign-in, code redemption, admin operations, and downloads can work. Do not commit credentials to GitHub.
+## API environment
+
+Configure these values in the API hosting provider's secret environment. Do not commit actual credentials:
+
+- `DATABASE_URL`: Supabase PostgreSQL connection string with SSL enabled. Use the Supabase connection pooler if the host cannot reach direct database connections.
+- `JWT_SECRET`: random secret of at least 32 characters.
+- `SUPABASE_URL`: the project URL above.
+- `SUPABASE_SERVICE_ROLE_KEY`: service-role secret used only by the API for private Storage signed URLs. Never include it in the admin bundle or Android app.
+- `STORAGE_BUCKET=android-store`
+- `ADMIN_EMAIL` and `ADMIN_PASSWORD`: optional first-admin bootstrap credentials. Set both privately; the API creates the admin account if they are provided.
+- `CORS_ORIGIN`: exact HTTPS origin(s) of the admin dashboard, comma-separated.
+
+The API also requires `NODE_ENV=production`, `PORT`, and a suitable `CORS_ORIGIN` in deployment.
+
+## Private APK storage
+
+The `android-store` bucket is private. The API creates short-lived signed upload and download URLs through Supabase Storage. The dashboard uploads APK bytes directly to the signed upload URL; the Android client receives a 120-second signed download URL only after the API verifies an active subscription. The service-role key remains on the server.
+
+## Current integration boundary
+
+The database and private bucket are provisioned, and the API source has been updated to use this schema and Storage API. The backend still needs deployment with the environment variables above before sign-in, admin login, code redemption, APK upload, and downloads can work end-to-end. Do not claim the store is live until the API has been deployed and tested.
 
 ## Isolation
-Do not reuse or modify the user's other Supabase projects (including Sorad or Ai-kom). This project ref is dedicated to Android Store.
+
+Do not change other Supabase projects, Sorad, UnitedState, or the separate GitHub repository `Ai-kom`. The paused standalone `AndroidStore` Supabase project is not used by this integration.

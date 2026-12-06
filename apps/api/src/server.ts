@@ -6,7 +6,7 @@ import jwt from '@fastify/jwt';
 import { Pool, type PoolClient } from 'pg';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { generateActivationCode, hashActivationCode } from './security.js';
 
 const env = z.object({
@@ -17,18 +17,16 @@ const env = z.object({
   CORS_ORIGIN: z.string().default('http://localhost:5173'),
   ADMIN_EMAIL: z.preprocess(value => value === '' ? undefined : value, z.string().email().optional()),
   ADMIN_PASSWORD: z.preprocess(value => value === '' ? undefined : value, z.string().min(12).optional()),
-  STORAGE_ENDPOINT: z.string().url().optional(),
+  SUPABASE_URL: z.string().url().optional(),
+  SUPABASE_SERVICE_ROLE_KEY: z.string().min(20).optional(),
   STORAGE_BUCKET: z.string().default('android-store'),
-  STORAGE_ACCESS_KEY: z.string().optional(),
-  STORAGE_SECRET_KEY: z.string().optional(),
-  STORAGE_REGION: z.string().default('us-east-1'),
 }).parse(process.env);
 
-if (env.NODE_ENV === 'production' && (!env.STORAGE_ENDPOINT || !env.STORAGE_ACCESS_KEY || !env.STORAGE_SECRET_KEY)) {
-  throw new Error('Private object storage must be configured in production');
+if (env.NODE_ENV === 'production' && (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY)) {
+  throw new Error('Supabase URL and server-only service role key must be configured in production');
 }
 
-const pool = new Pool({ connectionString: env.DATABASE_URL, max: 15, idleTimeoutMillis: 30_000 });
+const pool = new Pool({ connectionString: env.DATABASE_URL, options: '-c search_path=android_store,public', max: 15, idleTimeoutMillis: 30_000 });
 const app = Fastify({ logger: true, trustProxy: false, bodyLimit: 1_048_576 });
 await app.register(helmet);
 await app.register(cors, { origin: env.CORS_ORIGIN.split(',').map(v => v.trim()), credentials: true });
@@ -53,51 +51,56 @@ const admin = async (req: any, reply: any) => {
 };
 const audit = async (actorId: string | null, action: string, entityType: string, entityId: string | null, result = 'success', metadata: object = {}) => {
   await pool.query(
-    'INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,result,metadata) VALUES($1,$2,$3,$4,$5,$6)',
+    'INSERT INTO audit_logs(actor_id,actor_user_id,action,entity_type,entity_id,result,metadata,details) VALUES($1,$1,$2,$3,$4,$5,$6,$6)',
     [actorId, action, entityType, entityId, result, JSON.stringify(metadata)]
   ).catch(error => app.log.error({ error, action }, 'audit log write failed'));
 };
 const securityLog = async (userId: string | null, event: string, ip: string, metadata: object = {}) => {
-  await pool.query('INSERT INTO security_logs(user_id,event,ip,metadata) VALUES($1,$2,$3,$4)', [userId, event, ip, JSON.stringify(metadata)]).catch(() => {});
+  await pool.query('INSERT INTO security_logs(user_id,event,event_type,ip,metadata,details) VALUES($1,$2,$2,$3,$4,$4)', [userId, event, ip, JSON.stringify(metadata)]).catch(() => {});
 };
 const tokenFor = (user: AuthUser) => app.jwt.sign(user);
 
-function awsEncode(value: string) {
-  return encodeURIComponent(value).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+function storageObjectPath(key: string) {
+  return key.split('/').map(encodeURIComponent).join('/');
 }
-function hmac(key: Buffer | string, value: string): Buffer;
-function hmac(key: Buffer | string, value: string, encoding: 'hex'): string;
-function hmac(key: Buffer | string, value: string, encoding?: 'hex'): Buffer | string {
-  const digest = createHmac('sha256', key).update(value);
-  return encoding ? digest.digest(encoding) : digest.digest();
+function absoluteStorageUrl(value: string) {
+  if (/^https?:\/\//i.test(value)) return value;
+  const origin = env.SUPABASE_URL!.replace(/\/$/, '');
+  const path = value.startsWith('/storage/v1/') ? value : '/storage/v1' + (value.startsWith('/') ? value : '/' + value);
+  return origin + path;
 }
-function signingKey(secret: string, date: string, region: string) {
-  const kDate = hmac(`AWS4${secret}`, date) as Buffer;
-  const kRegion = hmac(kDate, region) as Buffer;
-  const kService = hmac(kRegion, 's3') as Buffer;
-  return hmac(kService, 'aws4_request') as Buffer;
+async function storageRequest(path: string, init: RequestInit = {}) {
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) throw new Error('STORAGE_NOT_CONFIGURED');
+  const response = await fetch(new URL(path, env.SUPABASE_URL), {
+    ...init,
+    headers: {
+      apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+      Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+      'Content-Type': 'application/json',
+      ...(init.headers || {}),
+    },
+  });
+  const payload: any = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.message || payload.error || 'STORAGE_REQUEST_FAILED');
+  return payload;
 }
-function presignS3(method: 'GET' | 'PUT', objectKey: string, expiresSeconds: number) {
-  if (!env.STORAGE_ENDPOINT || !env.STORAGE_ACCESS_KEY || !env.STORAGE_SECRET_KEY) throw new Error('STORAGE_NOT_CONFIGURED');
-  const endpoint = new URL(env.STORAGE_ENDPOINT);
-  const now = new Date();
-  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
-  const date = amzDate.slice(0, 8);
-  const scope = `${date}/${env.STORAGE_REGION}/s3/aws4_request`;
-  const path = `/${env.STORAGE_BUCKET}/${objectKey.split('/').map(awsEncode).join('/')}`;
-  const params: Record<string,string> = {
-    'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
-    'X-Amz-Credential': `${env.STORAGE_ACCESS_KEY}/${scope}`,
-    'X-Amz-Date': amzDate,
-    'X-Amz-Expires': String(expiresSeconds),
-    'X-Amz-SignedHeaders': 'host',
-  };
-  const canonicalQuery = Object.keys(params).sort().map(k => `${awsEncode(k)}=${awsEncode(params[k])}`).join('&');
-  const canonicalRequest = [method, path, canonicalQuery, `host:${endpoint.host}\n`, 'host', 'UNSIGNED-PAYLOAD'].join('\n');
-  const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, createHash('sha256').update(canonicalRequest).digest('hex')].join('\n');
-  const signature = hmac(signingKey(env.STORAGE_SECRET_KEY, date, env.STORAGE_REGION), stringToSign, 'hex') as string;
-  return `${endpoint.origin}${path}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+async function signedUploadUrl(key: string) {
+  const result = await storageRequest(`/storage/v1/object/upload/sign/${env.STORAGE_BUCKET}/${storageObjectPath(key)}`, {
+    method: 'POST', body: JSON.stringify({ upsert: false }),
+  });
+  const value = result.signedURL || result.signedUrl || result.url;
+  if (!value) throw new Error('STORAGE_SIGNED_UPLOAD_URL_MISSING');
+  return absoluteStorageUrl(value);
 }
+async function signedDownloadUrl(key: string, expiresIn: number) {
+  const result = await storageRequest(`/storage/v1/object/sign/${env.STORAGE_BUCKET}/${storageObjectPath(key)}`, {
+    method: 'POST', body: JSON.stringify({ expiresIn }),
+  });
+  const value = result.signedURL || result.signedUrl;
+  if (!value) throw new Error('STORAGE_SIGNED_DOWNLOAD_URL_MISSING');
+  return absoluteStorageUrl(value);
+}
+
 function validateSourceUrl(value: string) {
   const url = new URL(value);
   if (url.protocol !== 'https:') throw new Error('SOURCE_HTTPS_REQUIRED');
@@ -226,7 +229,7 @@ app.get('/api/apps/:slug', async (req: any, reply) => {
 });
 
 app.post('/api/downloads/:versionId', { preHandler: auth }, async (req: any, reply) => {
-  const { rows: subs } = await pool.query("SELECT 1 FROM subscriptions WHERE user_id=$1 AND status='active' AND starts_at<=now() AND ends_at>now() LIMIT 1", [req.user.id]);
+  const { rows: subs } = await pool.query("SELECT id FROM subscriptions WHERE user_id=$1 AND status='active' AND starts_at<=now() AND ends_at>now() ORDER BY ends_at DESC LIMIT 1", [req.user.id]);
   if (!subs[0]) return reply.code(402).send({ error: 'ACTIVE_SUBSCRIPTION_REQUIRED' });
   const { rows } = await pool.query(
     "SELECT v.id,v.file_key,v.file_size_bytes,v.sha256,a.id application_id FROM application_versions v JOIN applications a ON a.id=v.application_id WHERE v.id=$1 AND v.published=true AND a.published=true",
@@ -234,9 +237,9 @@ app.post('/api/downloads/:versionId', { preHandler: auth }, async (req: any, rep
   );
   if (!rows[0]) return reply.code(404).send({ error: 'VERSION_NOT_FOUND' });
   let downloadUrl: string;
-  try { downloadUrl = presignS3('GET', rows[0].file_key, 120); }
-  catch { return reply.code(503).send({ error: 'DOWNLOAD_STORAGE_UNAVAILABLE' }); }
-  await pool.query('INSERT INTO downloads(user_id,application_version_id,ip) VALUES($1,$2,$3)', [req.user.id, rows[0].id, req.ip]);
+  try { downloadUrl = await signedDownloadUrl(rows[0].file_key, 120); }
+  catch (error) { app.log.error({ error }, 'signed download URL failed'); return reply.code(503).send({ error: 'DOWNLOAD_STORAGE_UNAVAILABLE' }); }
+  await pool.query('INSERT INTO downloads(user_id,application_id,version_id,application_version_id,subscription_id,ip) VALUES($1,$2,$3,$3,$4,$5)', [req.user.id, rows[0].application_id, rows[0].id, subs[0].id, req.ip]);
   return { downloadUrl, expiresInSeconds: 120, sizeBytes: rows[0].file_size_bytes, sha256: rows[0].sha256 };
 });
 
@@ -259,20 +262,20 @@ app.post('/api/admin/plans', { preHandler: admin }, async (req: any, reply) => {
 });
 
 app.post('/api/admin/codes/generate', { preHandler: admin, config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req: any, reply) => {
-  const body = z.object({ planId: z.string().uuid(), count: z.number().int().min(1).max(500), label: z.string().max(100).optional(), expiresAt: z.string().datetime().optional() }).parse(req.body);
+  const body = z.object({ planId: z.coerce.number().int().positive(), count: z.number().int().min(1).max(500), label: z.string().max(100).optional(), expiresAt: z.string().datetime().optional() }).parse(req.body);
   const client = await pool.connect();
   const codes: string[] = [];
   try {
     await client.query('BEGIN');
     const { rows: plans } = await client.query('SELECT id FROM subscription_plans WHERE id=$1 AND active=true FOR SHARE', [body.planId]);
     if (!plans[0]) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'PLAN_NOT_FOUND' }); }
-    const { rows: batches } = await client.query('INSERT INTO activation_code_batches(label,created_by) VALUES($1,$2) RETURNING id', [body.label ?? null, req.user.id]);
+    const { rows: batches } = await client.query('INSERT INTO activation_code_batches(plan_id,quantity,label,created_by) VALUES($1,$2,$3,$4) RETURNING id', [body.planId, body.count, body.label ?? null, req.user.id]);
     for (let i = 0; i < body.count; i++) {
       let code = generateActivationCode();
       let attempts = 0;
       while (attempts++ < 5) {
         try {
-          await client.query('INSERT INTO activation_codes(code_hash,plan_id,batch_id,expires_at) VALUES($1,$2,$3,$4)', [hashActivationCode(code), body.planId, batches[0].id, body.expiresAt ?? null]);
+          await client.query('INSERT INTO activation_codes(code_hash,plan_id,batch_id,expires_at,created_by) VALUES($1,$2,$3,$4,$5)', [hashActivationCode(code), body.planId, batches[0].id, body.expiresAt ?? null, req.user.id]);
           break;
         } catch (error: any) {
           if (error.code !== '23505' || attempts >= 5) throw error;
@@ -345,7 +348,7 @@ app.patch('/api/admin/apps/:id', { preHandler: admin }, async (req: any, reply) 
 });
 app.post('/api/admin/apps/:id/versions', { preHandler: admin }, async (req: any, reply) => {
   const body = z.object({ versionName: z.string().min(1).max(40), versionCode: z.number().int().positive(), fileKey: z.string().min(5).max(500), fileSizeBytes: z.number().int().positive().max(500*1024*1024), sha256: z.string().regex(/^[a-f0-9]{64}$/i), minAndroidSdk: z.number().int().min(21).max(40).optional(), published: z.boolean().default(false) }).parse(req.body);
-  const { rows } = await pool.query('INSERT INTO application_versions(application_id,version_name,version_code,file_key,file_size_bytes,sha256,min_android_sdk,published) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *', [req.params.id, body.versionName, body.versionCode, body.fileKey, body.fileSizeBytes, body.sha256.toLowerCase(), body.minAndroidSdk ?? null, body.published]);
+  const { rows } = await pool.query('INSERT INTO application_versions(application_id,version_name,version_code,file_key,storage_path,file_size_bytes,sha256,min_android_sdk,published) VALUES($1,$2,$3,$4,$4,$5,$6,$7,$8) RETURNING *', [req.params.id, body.versionName, body.versionCode, body.fileKey, body.fileSizeBytes, body.sha256.toLowerCase(), body.minAndroidSdk ?? null, body.published]);
   await audit(req.user.id, 'application.version.create', 'application_version', rows[0].id);
   return reply.code(201).send(rows[0]);
 });
@@ -355,8 +358,8 @@ app.post('/api/admin/uploads/sign', { preHandler: admin }, async (req: any, repl
   const safeName = body.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
   const key = `apps/${randomBytes(16).toString('hex')}/${safeName}`;
   let uploadUrl: string;
-  try { uploadUrl = presignS3('PUT', key, 300); }
-  catch { return reply.code(503).send({ error: 'UPLOAD_STORAGE_UNAVAILABLE' }); }
+  try { uploadUrl = await signedUploadUrl(key); }
+  catch (error) { app.log.error({ error }, 'signed upload URL failed'); return reply.code(503).send({ error: 'UPLOAD_STORAGE_UNAVAILABLE' }); }
   return { key, uploadUrl, expiresInSeconds: 300, requiredHeaders: { 'Content-Type': body.contentType }, maxSizeBytes: 500*1024*1024 };
 });
 
