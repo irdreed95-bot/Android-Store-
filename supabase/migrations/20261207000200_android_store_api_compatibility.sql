@@ -108,3 +108,7 @@ alter table android_store.subscription_plans alter column code
 alter table android_store.subscription_plans drop constraint if exists subscription_plans_code_check;
 alter table android_store.subscription_plans add constraint subscription_plans_code_check
   check (code ~ '^[a-z0-9][a-z0-9_-]{1,63}$');
+
+-- API fields used for activation expiry and optional Android package metadata.
+alter table android_store.activation_codes add column if not exists expires_at timestamptz;
+alter table android_store.applications alter column package_name drop not null;
