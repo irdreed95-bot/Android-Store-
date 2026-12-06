@@ -5,7 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,20 +18,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -43,25 +39,30 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val Ink = Color(0xFF080B16)
-private val Surface = Color(0xFF11172A)
+private val Panel = Color(0xFF11172A)
 private val Muted = Color(0xFF8993AE)
 private val Electric = Color(0xFF9A8CFF)
 private val Cyan = Color(0xFF65D8E8)
@@ -75,150 +76,295 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun AndroidStoreApp() {
-    val colors = darkColorScheme(
-        background = Ink,
-        surface = Surface,
-        primary = Electric,
-        secondary = Cyan,
-        onBackground = Color(0xFFF5F6FF),
-        onSurface = Color(0xFFF5F6FF),
+    MaterialTheme(colorScheme = darkColorScheme(
+        background = Ink, surface = Panel, primary = Electric, secondary = Cyan,
+        onBackground = Color(0xFFF5F6FF), onSurface = Color(0xFFF5F6FF),
         onSurfaceVariant = Muted
-    )
-    MaterialTheme(colorScheme = colors) {
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-            StoreHome()
-        }
+    )) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) { StoreHome() }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun StoreHome() {
-    var query by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val api = remember { StoreApi(context) }
+    val scope = rememberCoroutineScope()
+    var baseUrl by remember { mutableStateOf(api.baseUrl) }
+    var search by remember { mutableStateOf("") }
+    var apps by remember { mutableStateOf<List<StoreApp>>(emptyList()) }
+    var selectedApp by remember { mutableStateOf<StoreApp?>(null) }
     var selectedTab by remember { mutableStateOf(0) }
-    val categories = listOf("الكل", "أدوات", "ألعاب", "تصميم", "إنتاجية")
-    val apps = listOf(
-        AppCardData("Nebula VPN", "اتصال آمن بلا حدود", "N", listOf(Color(0xFF6C5CE7), Color(0xFFB26CFF))),
-        AppCardData("Pixel Studio", "اصنع شيئاً استثنائياً", "P", listOf(Color(0xFFFF6A88), Color(0xFFFFB86B))),
-        AppCardData("Focus Flow", "تركيزك. بإيقاعك.", "F", listOf(Color(0xFF1C9AB5), Color(0xFF6FE7C8)))
-    )
+    var loading by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    var token by remember { mutableStateOf(api.token) }
+    var subscription by remember { mutableStateOf<StoreSubscription?>(null) }
+    var showAuth by remember { mutableStateOf(false) }
+    var showRedeem by remember { mutableStateOf(false) }
+    var registerMode by remember { mutableStateOf(false) }
+    var displayName by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var activationCode by remember { mutableStateOf("") }
+
+    suspend fun refreshApps(term: String = search) {
+        if (api.baseUrl.isBlank()) { apps = emptyList(); return }
+        loading = true
+        try { apps = api.apps(term); message = "" }
+        catch (e: Exception) { message = e.message ?: "تعذر الاتصال بالمتجر" }
+        finally { loading = false }
+    }
+    suspend fun refreshSubscription() {
+        if (api.token == null) { subscription = null; return }
+        try { subscription = api.subscription() }
+        catch (e: Exception) { message = e.message ?: "تعذر جلب الاشتراك" }
+    }
+
+    LaunchedEffect(api.baseUrl) { refreshApps("") }
+    LaunchedEffect(search, api.baseUrl) { delay(350); refreshApps(search) }
+    LaunchedEffect(token) { refreshSubscription() }
+
+    fun startDownload(app: StoreApp) {
+        if (api.token == null) { showAuth = true; message = "سجّل الدخول أولاً حتى تستطيع تنزيل التطبيقات."; return }
+        scope.launch {
+            try {
+                api.download(app)
+                message = "بدأ تنزيل " + app.name + ". ستجد الملف في مجلد التنزيلات."
+            } catch (e: StoreApiException) {
+                if (e.status == 402) { selectedApp = app; showRedeem = true }
+                else message = e.message
+            } catch (e: Exception) { message = e.message ?: "فشل التنزيل" }
+        }
+    }
 
     Scaffold(
         containerColor = Ink,
         bottomBar = {
-            NavigationBar(
-                modifier = Modifier.navigationBarsPadding(),
-                containerColor = Color(0xFF0D1222),
-                tonalElevation = 0.dp
-            ) {
-                listOf("الرئيسية" to "⌂", "التصنيفات" to "◈", "مكتبتي" to "♡", "حسابي" to "◉").forEachIndexed { index, item ->
-                    NavigationBarItem(
-                        selected = selectedTab == index,
-                        onClick = { selectedTab = index },
-                        icon = { Text(item.second, fontSize = 21.sp) },
-                        label = { Text(item.first, fontSize = 11.sp) }
-                    )
+            NavigationBar(modifier = Modifier.navigationBarsPadding(), containerColor = Color(0xFF0D1222), tonalElevation = 0.dp) {
+                listOf("المتجر" to "⌂", "حسابي" to "◉", "الإعدادات" to "⚙").forEachIndexed { index, item ->
+                    NavigationBarItem(selected = selectedTab == index, onClick = { selectedTab = index; selectedApp = null },
+                        icon = { Text(item.second, fontSize = 21.sp) }, label = { Text(item.first, fontSize = 11.sp) })
                 }
             }
         }
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp)
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             item {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column {
-                        Text("مساء الخير،", color = Muted, fontSize = 14.sp)
-                        Text("اكتشف شيئاً جديداً", fontSize = 27.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+                        Text("ANDROID STORE", color = Cyan, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp)
+                        Text(when { selectedApp != null -> "تفاصيل التطبيق"; selectedTab == 1 -> "حسابك واشتراكك"; selectedTab == 2 -> "إعدادات المتجر"; else -> "اكتشف تطبيقاتك القادمة" },
+                            fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                     }
-                    Box(modifier = Modifier.size(46.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Electric, Cyan))).padding(2.dp)) {
-                        Box(modifier = Modifier.fillMaxSize().clip(CircleShape).background(Ink), contentAlignment = Alignment.Center) {
-                            Text("AS", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Box(Modifier.size(46.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Electric, Cyan))), contentAlignment = Alignment.Center) {
+                        Text("AS", color = Ink, fontWeight = FontWeight.Black, fontSize = 13.sp)
+                    }
+                }
+            }
+            if (message.isNotBlank()) item {
+                Surface(color = Color(0xFF18233C), shape = RoundedCornerShape(13.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text(message, color = Color(0xFFDCE5FF), modifier = Modifier.padding(13.dp), fontSize = 12.sp)
+                }
+            }
+
+            if (selectedTab == 2) {
+                item {
+                    PanelCard {
+                        Text("رابط خادم المتجر", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text("أدخل رابط API المنشور باستخدام HTTPS. لا تستخدم رابطاً غير موثوق.", color = Muted, fontSize = 12.sp)
+                        OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("https://api.example.com") })
+                        Button(onClick = {
+                            api.saveBaseUrl(baseUrl)
+                            message = "تم حفظ رابط الخادم."
+                            scope.launch { refreshApps("") }
+                        }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(13.dp)) { Text("حفظ والاتصال") }
+                        Text("إصدار التطبيق: 0.2.0 • اتصال HTTPS فقط", color = Muted, fontSize = 11.sp)
+                    }
+                }
+                item {
+                    PanelCard {
+                        Text("الحساب", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Text(if (token == null) "لم تسجّل الدخول بعد." else "أنت مسجّل الدخول إلى المتجر.", color = Muted, fontSize = 12.sp)
+                        if (token == null) Button(onClick = { showAuth = true }, modifier = Modifier.fillMaxWidth()) { Text("تسجيل الدخول / إنشاء حساب") }
+                        else Button(onClick = { api.saveToken(null); token = null; subscription = null; message = "تم تسجيل الخروج." }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A2639))) { Text("تسجيل الخروج") }
+                    }
+                }
+            } else if (selectedTab == 1) {
+                item {
+                    PanelCard {
+                        Text("حالة الاشتراك", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        if (token == null) {
+                            Text("سجّل الدخول أولاً لعرض اشتراكك.", color = Muted, fontSize = 12.sp)
+                            Button(onClick = { showAuth = true }, modifier = Modifier.fillMaxWidth()) { Text("تسجيل الدخول") }
+                        } else if (subscription == null) {
+                            Text("لا يوجد اشتراك فعال حالياً.", color = Muted, fontSize = 13.sp)
+                            Button(onClick = { showRedeem = true }, modifier = Modifier.fillMaxWidth()) { Text("تفعيل كود الاشتراك") }
+                        } else {
+                            Text(subscription!!.plan, color = Cyan, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                            Text("الحالة: " + subscription!!.status, color = Muted, fontSize = 12.sp)
+                            Text("ينتهي: " + subscription!!.endsAt, color = Muted, fontSize = 12.sp)
+                            Button(onClick = { showRedeem = true }, modifier = Modifier.fillMaxWidth()) { Text("إضافة / تجديد اشتراك") }
                         }
                     }
                 }
-            }
-            item {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    shape = RoundedCornerShape(18.dp),
-                    placeholder = { Text("ابحث عن تطبيق أو لعبة", color = Muted) },
-                    leadingIcon = { Text("⌕", color = Electric, fontSize = 27.sp) }
-                )
-            }
-            item { HeroCard() }
-            item {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("مختارات لك", fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                    TextButton(onClick = {}) { Text("عرض الكل", color = Electric) }
+                item {
+                    PanelCard {
+                        Text("كيف يعمل الاشتراك؟", fontWeight = FontWeight.Bold)
+                        Text("تصفح التطبيقات متاح للجميع. عند محاولة التنزيل يتحقق الخادم من اشتراكك. بعد تفعيل الكود لا تحتاج لإدخاله مرة أخرى ما دام الاشتراك سارياً.", color = Muted, fontSize = 12.sp)
+                    }
                 }
-            }
-            item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(end = 4.dp)) {
-                    items(apps) { app -> AppCard(app) }
+            } else if (selectedApp != null) {
+                item {
+                    val app = selectedApp!!
+                    PanelCard {
+                        AppMark(app.name, Modifier.size(82.dp))
+                        Text(app.name, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(app.developer, color = Cyan, fontSize = 12.sp)
+                        Text(app.description, color = Muted, fontSize = 13.sp)
+                        Text("الإصدار: " + (app.versionName ?: "غير متوفر"), color = Muted, fontSize = 12.sp)
+                        Text("الحجم: " + formatSize(app.sizeBytes), color = Muted, fontSize = 12.sp)
+                        Button(onClick = { startDownload(app) }, modifier = Modifier.fillMaxWidth(), enabled = app.versionId != null, shape = RoundedCornerShape(14.dp)) {
+                            Text(if (app.versionId == null) "لا يوجد إصدار منشور" else "تنزيل التطبيق")
+                        }
+                        TextButton(onClick = { selectedApp = null }) { Text("العودة إلى المتجر") }
+                    }
                 }
-            }
-            item {
-                Text("تصفح حسب اهتمامك", fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(12.dp))
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    categories.forEachIndexed { index, category ->
-                        FilterChip(selected = index == 0, onClick = {}, label = { Text(category) })
+            } else {
+                item {
+                    Box(Modifier.fillMaxWidth().height(184.dp).clip(RoundedCornerShape(27.dp)).background(Brush.linearGradient(listOf(Color(0xFF30266D), Color(0xFF18213E), Color(0xFF103343)))).padding(22.dp)) {
+                        Column(Modifier.align(Alignment.BottomStart)) {
+                            Text("متجرك. اشتراكك. تطبيقاتك.", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(8.dp))
+                            Text("اكتشف تطبيقات مميزة\nفي مكان واحد", color = Color.White, fontSize = 25.sp, lineHeight = 31.sp, fontWeight = FontWeight.ExtraBold)
+                            Spacer(Modifier.height(8.dp))
+                            Text("تصفح بحرية • نزّل باشتراك فعّال", color = Color(0xFFD1D7F1), fontSize = 11.sp)
+                        }
+                    }
+                }
+                item {
+                    OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        shape = RoundedCornerShape(16.dp), placeholder = { Text("ابحث عن تطبيق أو لعبة", color = Muted) },
+                        leadingIcon = { Text("⌕", color = Electric, fontSize = 25.sp) })
+                }
+                item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("التطبيقات المتاحة", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Text(apps.size.toString() + " تطبيق", color = Muted, fontSize = 11.sp)
+                    }
+                }
+                if (loading && apps.isEmpty()) item { Text("جارٍ تحميل التطبيقات…", color = Muted) }
+                if (!loading && apps.isEmpty()) item {
+                    PanelCard {
+                        Text(if (api.baseUrl.isBlank()) "اربط المتجر بالخادم أولاً" else "لا توجد تطبيقات منشورة حالياً", fontWeight = FontWeight.Bold)
+                        Text(if (api.baseUrl.isBlank()) "افتح الإعدادات وأدخل رابط API الآمن حتى تظهر التطبيقات الحقيقية." else "سيظهر هنا كل تطبيق ينشره مدير المتجر.", color = Muted, fontSize = 12.sp)
+                        if (api.baseUrl.isBlank()) Button(onClick = { selectedTab = 2 }, modifier = Modifier.fillMaxWidth()) { Text("إعداد الاتصال") }
+                    }
+                }
+                items(apps, key = { it.id }) { app -> AppRow(app) { selectedApp = app } }
+                item {
+                    PanelCard {
+                        Text("تحتاج إلى اشتراك للتنزيل؟", fontWeight = FontWeight.Bold)
+                        Text("أدخل كود الاشتراك مرة واحدة، وبعد التفعيل يمكنك تنزيل التطبيقات طوال مدة صلاحية اشتراكك.", color = Muted, fontSize = 12.sp)
+                        Button(onClick = { if (token == null) showAuth = true else showRedeem = true }, modifier = Modifier.fillMaxWidth()) { Text("تفعيل كود الاشتراك") }
                     }
                 }
             }
-            item { SubscriptionBanner() }
         }
+    }
+
+    if (showAuth) {
+        AlertDialog(onDismissRequest = { showAuth = false }, title = { Text(if (registerMode) "إنشاء حساب" else "تسجيل الدخول") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    if (registerMode) OutlinedTextField(value = displayName, onValueChange = { displayName = it }, label = { Text("الاسم") }, singleLine = true)
+                    OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("البريد الإلكتروني") }, singleLine = true)
+                    OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("كلمة المرور") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+                    TextButton(onClick = { registerMode = !registerMode }) { Text(if (registerMode) "لديك حساب؟ سجّل الدخول" else "ليس لديك حساب؟ أنشئ حساباً") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        try {
+                            val result = if (registerMode) api.register(displayName, email, password) else api.login(email, password)
+                            token = result.optString("token")
+                            showAuth = false
+                            password = ""
+                            message = "تم تسجيل الدخول بنجاح."
+                            refreshSubscription()
+                        } catch (e: Exception) { message = e.message ?: "تعذر تسجيل الدخول" }
+                    }
+                }) { Text(if (registerMode) "إنشاء" else "دخول") }
+            },
+            dismissButton = { TextButton(onClick = { showAuth = false }) { Text("إلغاء") } }
+        )
+    }
+    if (showRedeem) {
+        AlertDialog(onDismissRequest = { showRedeem = false }, title = { Text("تفعيل كود الاشتراك") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("أدخل الكود الذي استلمته من إدارة المتجر.", color = Muted, fontSize = 12.sp)
+                    OutlinedTextField(value = activationCode, onValueChange = { activationCode = it.uppercase() }, label = { Text("كود الاشتراك") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (api.token == null) { showRedeem = false; showAuth = true }
+                    else scope.launch {
+                        try {
+                            api.redeem(activationCode)
+                            activationCode = ""
+                            showRedeem = false
+                            refreshSubscription()
+                            message = "تم تفعيل الاشتراك. يمكنك الآن تنزيل التطبيقات."
+                            selectedApp?.let { startDownload(it) }
+                        } catch (e: Exception) { message = e.message ?: "الكود غير صالح أو مستخدم." }
+                    }
+                }) { Text("تفعيل") }
+            },
+            dismissButton = { TextButton(onClick = { showRedeem = false }) { Text("إلغاء") } }
+        )
     }
 }
 
 @Composable
-private fun HeroCard() {
-    Box(
-        modifier = Modifier.fillMaxWidth().height(228.dp).shadow(18.dp, RoundedCornerShape(30.dp)).clip(RoundedCornerShape(30.dp)).background(
-            Brush.linearGradient(listOf(Color(0xFF2D2568), Color(0xFF151B3D), Color(0xFF102A3B)))
-        ).padding(24.dp)
-    ) {
-        Box(modifier = Modifier.size(180.dp).align(Alignment.TopEnd).offsetGlow())
-        Column(modifier = Modifier.align(Alignment.BottomStart)) {
-            Surface(color = Color.White.copy(alpha = .12f), shape = RoundedCornerShape(50.dp)) { Text("تطبيق الأسبوع", modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp), color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-            Spacer(Modifier.height(12.dp))
-            Text("حوّل هاتفك إلى\nمساحة إبداع", color = Color.White, fontSize = 26.sp, lineHeight = 31.sp, fontWeight = FontWeight.ExtraBold)
-            Spacer(Modifier.height(12.dp))
-            Button(onClick = {}, shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF1D2151)), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp)) { Text("اكتشف الآن", fontWeight = FontWeight.Bold) }
-        }
-    }
-}
-
-private fun Modifier.offsetGlow(): Modifier = this
-
-@Composable
-private fun AppCard(app: AppCardData) {
-    Column(modifier = Modifier.width(154.dp)) {
-        Box(modifier = Modifier.size(154.dp).clip(RoundedCornerShape(26.dp)).background(Brush.linearGradient(app.colors)).padding(16.dp)) {
-            Box(modifier = Modifier.size(62.dp).align(Alignment.TopEnd).clip(CircleShape).background(Color.White.copy(alpha = .17f)))
-            Text(app.letter, modifier = Modifier.align(Alignment.Center), color = Color.White, fontSize = 54.sp, fontWeight = FontWeight.ExtraBold)
-            Surface(modifier = Modifier.align(Alignment.BottomStart), color = Color.Black.copy(alpha = .24f), shape = RoundedCornerShape(10.dp)) { Text("مميز", modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp), color = Color.White, fontSize = 10.sp) }
-        }
-        Spacer(Modifier.height(10.dp))
-        Text(app.title, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1)
-        Text(app.subtitle, color = Muted, fontSize = 12.sp, maxLines = 1)
+private fun PanelCard(content: @Composable () -> Unit) {
+    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(22.dp),
+        modifier = Modifier.fillMaxWidth().border(1.dp, Color(0xFF293657), RoundedCornerShape(22.dp))) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
     }
 }
 
 @Composable
-private fun SubscriptionBanner() {
-    Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color(0xFF151B30)).border(1.dp, Color(0xFF303B65), RoundedCornerShape(24.dp)).padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(modifier = Modifier.size(48.dp).clip(RoundedCornerShape(15.dp)).background(Brush.linearGradient(listOf(Electric, Color(0xFFE86DFF)))), contentAlignment = Alignment.Center) { Text("✦", color = Color.White, fontSize = 26.sp) }
-        Spacer(Modifier.width(13.dp))
-        Column(modifier = Modifier.weight(1f)) { Text("افتح التجربة الكاملة", fontWeight = FontWeight.Bold, fontSize = 15.sp); Text("فعّل اشتراكك وحمّل بلا حدود", color = Muted, fontSize = 12.sp) }
-        Button(onClick = {}, shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)) { Text("تفعيل", fontSize = 12.sp) }
+private fun AppMark(name: String, modifier: Modifier = Modifier) {
+    Box(modifier.clip(RoundedCornerShape(19.dp)).background(Brush.linearGradient(listOf(Electric, Cyan))), contentAlignment = Alignment.Center) {
+        Text(name.take(1).uppercase(), color = Ink, fontSize = 30.sp, fontWeight = FontWeight.Black)
     }
 }
 
-private data class AppCardData(val title: String, val subtitle: String, val letter: String, val colors: List<Color>)
+@Composable
+private fun AppRow(app: StoreApp, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(19.dp)).background(Panel)
+        .border(1.dp, Color(0xFF263250), RoundedCornerShape(19.dp)).clickable(onClick = onClick).padding(13.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        AppMark(app.name, Modifier.size(58.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(app.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text(app.developer, color = Cyan, fontSize = 10.sp)
+            Text(app.description, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text((app.versionName ?: "متوفر") + " • " + formatSize(app.sizeBytes), color = Muted, fontSize = 10.sp)
+        }
+        Text("‹", color = Electric, fontSize = 27.sp)
+    }
+}
+
+private fun formatSize(bytes: Long): String = when {
+    bytes <= 0 -> "—"
+    bytes < 1024 * 1024 -> (bytes / 1024).toString() + " KB"
+    else -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+}
