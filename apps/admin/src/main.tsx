@@ -79,6 +79,9 @@ function App() {
       let parsed:URL;
       try { parsed=new URL(root); } catch { throw new Error('أدخل رابط API صحيحاً قبل تسجيل الدخول.'); }
       if(parsed.protocol!=='https:' || !parsed.hostname || (parsed.pathname!=='' && parsed.pathname!=='/')) throw new Error('أدخل رابط HTTPS الأساسي فقط، من دون /api أو /health.');
+      const healthResponse=await fetch(root+'/health',{headers:{'Accept':'application/json'}});
+      const health=await healthResponse.json().catch(()=>null);
+      if(!healthResponse.ok || health?.ok!==true || health?.service!=='android-store-api') throw new Error('هذا الرابط لا يشير إلى Android Store API يعمل. افحص عنوان الخادم أولاً.');
       localStorage.setItem('android_store_api_url',root);
       const response=await fetch(root+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});
       const data=await response.json();
