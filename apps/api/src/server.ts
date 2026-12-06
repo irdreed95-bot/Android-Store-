@@ -64,9 +64,9 @@ function storageObjectPath(key: string) {
   return key.split('/').map(encodeURIComponent).join('/');
 }
 function absoluteStorageUrl(value: string) {
-  if (/^https?:\\/\\//i.test(value)) return value;
-  const origin = env.SUPABASE_URL!.replace(/\\/$/, '');
-  const path = value.startsWith('/storage/v1/') ? value : `/storage/v1${value.startsWith('/') ? value : `/${value}`}`;
+  if (/^https?:\/\//i.test(value)) return value;
+  const origin = env.SUPABASE_URL!.replace(/\/$/, '');
+  const path = value.startsWith('/storage/v1/') ? value : \`/storage/v1\${value.startsWith('/') ? value : \`/\${value}\`}\`;
   return origin + path;
 }
 async function storageRequest(path: string, init: RequestInit = {}) {
@@ -98,7 +98,7 @@ async function signedDownloadUrl(key: string, expiresIn: number) {
   });
   const value = result.signedURL || result.signedUrl;
   if (!value) throw new Error('STORAGE_SIGNED_DOWNLOAD_URL_MISSING');
-  return new URL(value, env.SUPABASE_URL).toString();
+  return absoluteStorageUrl(value);
 }
 
 function awsEncode(value: string) {
