@@ -14,7 +14,7 @@ The Android Store backend uses the existing Supabase project named **Ai-kom** as
 
 All store tables live in `android_store`, not `public`. The API sets PostgreSQL `search_path=android_store,public` and uses the schema's own account, role, app catalogue, subscriptions, activation-code, download, source, audit, and security tables. All store tables have RLS enabled; direct access for `anon` and `authenticated` is revoked. Only the trusted API server should perform privileged operations.
 
-The schema currently contains 16 tables. Weekly, monthly, and annual plans are seeded as 7, 30, and 365 days. The API uses its own account records in `android_store.users`; it does not use or modify the Supabase Auth user directory.
+The schema currently contains 17 tables, including the API-owned users table. Weekly, monthly, and annual plans are seeded as 7, 30, and 365 days. The API uses its own account records in `android_store.users`; it does not use or modify the Supabase Auth user directory.
 
 ## API environment
 
