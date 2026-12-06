@@ -66,7 +66,7 @@ function storageObjectPath(key: string) {
 function absoluteStorageUrl(value: string) {
   if (/^https?:\/\//i.test(value)) return value;
   const origin = env.SUPABASE_URL!.replace(/\/$/, '');
-  const path = value.startsWith('/storage/v1/') ? value : \`/storage/v1\${value.startsWith('/') ? value : \`/\${value}\`}\`;
+  const path = value.startsWith('/storage/v1/') ? value : '/storage/v1' + (value.startsWith('/') ? value : '/' + value);
   return origin + path;
 }
 async function storageRequest(path: string, init: RequestInit = {}) {
