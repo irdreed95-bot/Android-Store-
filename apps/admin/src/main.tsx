@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 
-const API = (import.meta.env.VITE_API_URL || 'http://localhost:4000').replace(/\/$/, '');
+const DEFAULT_API = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 type Tab = 'overview'|'apps'|'codes'|'sources'|'subscriptions'|'users'|'audit';
 type AnyRow = Record<string, any>;
 
@@ -10,6 +10,7 @@ function App() {
   const [token,setToken] = useState(() => sessionStorage.getItem('android_store_token') || '');
   const [email,setEmail] = useState('');
   const [password,setPassword] = useState('');
+  const [apiUrl,setApiUrl] = useState(() => localStorage.getItem('android_store_api_url') || DEFAULT_API);
   const [loginBusy,setLoginBusy] = useState(false);
   const [loginError,setLoginError] = useState('');
   const [tab,setTab] = useState<Tab>('overview');
@@ -41,11 +42,11 @@ function App() {
     const headers = new Headers(options.headers || {});
     headers.set('Content-Type','application/json');
     if(token) headers.set('Authorization',`Bearer ${token}`);
-    const response = await fetch(API+path,{...options,headers});
+    const response = await fetch(apiUrl.trim().replace(/\/+$/,'')+path,{...options,headers});
     const data = response.status === 204 ? null : await response.json().catch(()=>({error:'INVALID_RESPONSE'}));
     if(!response.ok) throw new Error(data?.error || `HTTP_${response.status}`);
     return data;
-  },[token]);
+  },[token,apiUrl]);
 
   const load = useCallback(async () => {
     if(!token) return;
@@ -74,7 +75,12 @@ function App() {
   async function login(e:React.FormEvent){
     e.preventDefault();setLoginBusy(true);setLoginError('');
     try{
-      const response=await fetch(API+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});
+      const root=apiUrl.trim().replace(/\/+$/,'');
+      let parsed:URL;
+      try { parsed=new URL(root); } catch { throw new Error('أدخل رابط API صحيحاً قبل تسجيل الدخول.'); }
+      if(parsed.protocol!=='https:' || !parsed.hostname || (parsed.pathname!=='' && parsed.pathname!=='/')) throw new Error('أدخل رابط HTTPS الأساسي فقط، من دون /api أو /health.');
+      localStorage.setItem('android_store_api_url',root);
+      const response=await fetch(root+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});
       const data=await response.json();
       if(!response.ok) throw new Error(data.error||'تعذر تسجيل الدخول');
       if(data.user?.role!=='admin') throw new Error('هذا الحساب ليس لديه صلاحية مدير.');
@@ -121,7 +127,7 @@ function App() {
   async function copyCodes(){await navigator.clipboard.writeText(codes.join('\n'));setNotice('تم نسخ الأكواد.');}
   const filtered=useMemo(()=>items.filter(x=>JSON.stringify(x).toLowerCase().includes(search.toLowerCase())),[items,search]);
 
-  if(!token) return <div className="login-wrap"><div className="login-card"><div className="brand-mark">AS</div><span className="eyebrow">ANDROID STORE / CONTROL</span><h1>مرحباً بعودتك</h1><p>سجّل الدخول بحساب المدير للوصول إلى مركز إدارة المتجر.</p><form onSubmit={login}><label>البريد الإلكتروني<input type="email" required value={email} onChange={e=>setEmail(e.target.value)} placeholder="admin@example.com"/></label><label>كلمة المرور<input type="password" required value={password} onChange={e=>setPassword(e.target.value)} placeholder="••••••••••••"/></label>{loginError&&<div className="alert error">{loginError}</div>}<button className="primary full" disabled={loginBusy}>{loginBusy?'جارٍ التحقق…':'تسجيل الدخول'}</button></form><small>الاتصال: {API}</small></div></div>;
+  if(!token) return <div className="login-wrap"><div className="login-card"><div className="brand-mark">AS</div><span className="eyebrow">ANDROID STORE / CONTROL</span><h1>مرحباً بعودتك</h1><p>سجّل الدخول بحساب المدير للوصول إلى مركز إدارة المتجر.</p><form onSubmit={login}><label>رابط API الأساسي<input type="url" required value={apiUrl} onChange={e=>setApiUrl(e.target.value)} placeholder="https://your-api-domain.example"/></label><small>استخدم عنوان HTTPS الأساسي فقط، من دون /api أو /health.</small><label>البريد الإلكتروني<input type="email" required value={email} onChange={e=>setEmail(e.target.value)} placeholder="admin@example.com"/></label><label>كلمة المرور<input type="password" required value={password} onChange={e=>setPassword(e.target.value)} placeholder="••••••••••••"/></label>{loginError&&<div className="alert error">{loginError}</div>}<button className="primary full" disabled={loginBusy}>{loginBusy?'جارٍ التحقق…':'تسجيل الدخول'}</button></form><small>الاتصال: {apiUrl || 'لم يتم ضبط API بعد'}</small></div></div>;
 
   const nav:[Tab,string,string][]=[['overview','◫','نظرة عامة'],['apps','▦','التطبيقات'],['codes','⌁','أكواد الاشتراك'],['sources','⇄','السورسات'],['subscriptions','♧','الاشتراكات'],['users','♙','المستخدمون'],['audit','◷','سجل العمليات']];
   return <div className="shell" dir="rtl">
