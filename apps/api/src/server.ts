@@ -56,12 +56,18 @@ const audit = async (actorId: string | null, action: string, entityType: string,
   ).catch(error => app.log.error({ error, action }, 'audit log write failed'));
 };
 const securityLog = async (userId: string | null, event: string, ip: string, metadata: object = {}) => {
-  await pool.query('INSERT INTO security_logs(user_id,event,event_type,ip,ip_hash,metadata,details) VALUES($1,$2,$2,$3,$3,$4,$4)', [userId, event, ip, JSON.stringify(metadata)]).catch(() => {});
+  await pool.query('INSERT INTO security_logs(user_id,event,event_type,ip,metadata,details) VALUES($1,$2,$2,$3,$4,$4)', [userId, event, ip, JSON.stringify(metadata)]).catch(() => {});
 };
 const tokenFor = (user: AuthUser) => app.jwt.sign(user);
 
 function storageObjectPath(key: string) {
   return key.split('/').map(encodeURIComponent).join('/');
+}
+function absoluteStorageUrl(value: string) {
+  if (/^https?:\\/\\//i.test(value)) return value;
+  const origin = env.SUPABASE_URL!.replace(/\\/$/, '');
+  const path = value.startsWith('/storage/v1/') ? value : `/storage/v1${value.startsWith('/') ? value : `/${value}`}`;
+  return origin + path;
 }
 async function storageRequest(path: string, init: RequestInit = {}) {
   if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) throw new Error('STORAGE_NOT_CONFIGURED');
@@ -84,7 +90,7 @@ async function signedUploadUrl(key: string) {
   });
   const value = result.signedURL || result.signedUrl || result.url;
   if (!value) throw new Error('STORAGE_SIGNED_UPLOAD_URL_MISSING');
-  return new URL(value, env.SUPABASE_URL).toString();
+  return absoluteStorageUrl(value);
 }
 async function signedDownloadUrl(key: string, expiresIn: number) {
   const result = await storageRequest(`/storage/v1/object/sign/${env.STORAGE_BUCKET}/${storageObjectPath(key)}`, {
