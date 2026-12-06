@@ -1,3 +1,149 @@
-import React from 'react';import{createRoot}from'react-dom/client';import'./style.css';
-const cards=[['المستخدمون','users'],['اشتراكات فعالة','active_subscriptions'],['التطبيقات','applications'],['التنزيلات','downloads'],['أكواد متاحة','available_codes']];
-function App(){const [stats,setStats]=React.useState<Record<string,string>|null>(null);const [error,setError]=React.useState('');React.useEffect(()=>{const token=localStorage.getItem('android_store_token');if(!token){setError('سجّل الدخول كمدير لعرض البيانات.');return}fetch((import.meta.env.VITE_API_URL||'http://localhost:4000')+'/api/admin/stats',{headers:{Authorization:'Bearer '+token}}).then(r=>r.ok?r.json():Promise.reject()).then(setStats).catch(()=>setError('تعذر جلب الإحصائيات. تحقق من جلسة المدير والـ API.'))},[]);return <main><header><div><span className="eyebrow">ANDROID STORE</span><h1>لوحة التحكم</h1><p>إدارة المتجر والاشتراكات والتنزيلات بأمان.</p></div><button onClick={()=>location.reload()}>تحديث البيانات</button></header>{error&&<div className="notice">{error}</div>}<section className="grid">{cards.map(([label,key])=><article className="card" key={key}><span>{label}</span><strong>{stats?.[key]??'—'}</strong></article>)}</section><section className="panel"><h2>إجراءات سريعة</h2><div className="actions"><button>إضافة تطبيق</button><button>توليد أكواد اشتراك</button><button>إدارة السورسات</button><button>عرض سجل العمليات</button></div></section></main>}createRoot(document.getElementById('root')!).render(<App/>);
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import './style.css';
+
+const API = (import.meta.env.VITE_API_URL || 'http://localhost:4000').replace(/\/$/, '');
+type Tab = 'overview'|'apps'|'codes'|'sources'|'subscriptions'|'users'|'audit';
+type AnyRow = Record<string, any>;
+
+function App() {
+  const [token,setToken] = useState(() => sessionStorage.getItem('android_store_token') || '');
+  const [email,setEmail] = useState('');
+  const [password,setPassword] = useState('');
+  const [loginBusy,setLoginBusy] = useState(false);
+  const [loginError,setLoginError] = useState('');
+  const [tab,setTab] = useState<Tab>('overview');
+  const [stats,setStats] = useState<AnyRow|null>(null);
+  const [items,setItems] = useState<AnyRow[]>([]);
+  const [plans,setPlans] = useState<AnyRow[]>([]);
+  const [busy,setBusy] = useState(false);
+  const [error,setError] = useState('');
+  const [notice,setNotice] = useState('');
+  const [codes,setCodes] = useState<string[]>([]);
+  const [planId,setPlanId] = useState('');
+  const [codeCount,setCodeCount] = useState(10);
+  const [batchLabel,setBatchLabel] = useState('');
+  const [sourceName,setSourceName] = useState('');
+  const [sourceUrl,setSourceUrl] = useState('');
+  const [sourceType,setSourceType] = useState('json');
+  const [appName,setAppName] = useState('');
+  const [appSlug,setAppSlug] = useState('');
+  const [developer,setDeveloper] = useState('');
+  const [description,setDescription] = useState('');
+  const [iconUrl,setIconUrl] = useState('');
+  const [newAppId,setNewAppId] = useState('');
+  const [versionName,setVersionName] = useState('1.0.0');
+  const [versionCode,setVersionCode] = useState('1');
+  const [apk,setApk] = useState<File|null>(null);
+  const [search,setSearch] = useState('');
+
+  const call = useCallback(async (path:string, options:RequestInit={}) => {
+    const headers = new Headers(options.headers || {});
+    headers.set('Content-Type','application/json');
+    if(token) headers.set('Authorization',`Bearer ${token}`);
+    const response = await fetch(API+path,{...options,headers});
+    const data = response.status === 204 ? null : await response.json().catch(()=>({error:'INVALID_RESPONSE'}));
+    if(!response.ok) throw new Error(data?.error || `HTTP_${response.status}`);
+    return data;
+  },[token]);
+
+  const load = useCallback(async () => {
+    if(!token) return;
+    setBusy(true); setError('');
+    try {
+      if(tab==='overview') {
+        const [s,p] = await Promise.all([call('/api/admin/stats'),call('/api/admin/plans')]);
+        setStats(s); setPlans(p.items||[]); if(!planId && p.items?.[0]) setPlanId(p.items[0].id);
+      } else {
+        const routes:Record<Tab,string> = {overview:'',apps:'/api/admin/apps',codes:'/api/admin/codes',sources:'/api/admin/sources',subscriptions:'/api/admin/subscriptions',users:'/api/admin/users',audit:'/api/admin/audit'};
+        const data = await call(routes[tab]);
+        setItems(data.items||[]);
+        if(tab==='codes' && !plans.length) {
+          const p=await call('/api/admin/plans'); setPlans(p.items||[]); if(p.items?.[0]) setPlanId(p.items[0].id);
+        }
+      }
+    } catch(e:any) {
+      setError(e.message==='UNAUTHORIZED'?'انتهت الجلسة، سجّل الدخول من جديد.':e.message);
+      if(e.message==='UNAUTHORIZED') logout();
+    } finally { setBusy(false); }
+  },[token,tab,call,planId,plans.length]);
+
+  useEffect(()=>{ if(token) load(); },[token,tab]);
+
+  function logout(){sessionStorage.removeItem('android_store_token');setToken('');setStats(null);setItems([]);}
+  async function login(e:React.FormEvent){
+    e.preventDefault();setLoginBusy(true);setLoginError('');
+    try{
+      const response=await fetch(API+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});
+      const data=await response.json();
+      if(!response.ok) throw new Error(data.error||'تعذر تسجيل الدخول');
+      if(data.user?.role!=='admin') throw new Error('هذا الحساب ليس لديه صلاحية مدير.');
+      sessionStorage.setItem('android_store_token',data.token);setToken(data.token);setPassword('');
+    }catch(e:any){setLoginError(e.message)}finally{setLoginBusy(false)}
+  }
+  async function generateCodes(e:React.FormEvent){
+    e.preventDefault();setBusy(true);setError('');setCodes([]);
+    try{const data=await call('/api/admin/codes/generate',{method:'POST',body:JSON.stringify({planId,count:Number(codeCount),label:batchLabel||undefined})});setCodes(data.codes||[]);setNotice(`تم إنشاء ${data.count} كود. انسخها الآن؛ لن يمكن عرضها مرة ثانية.`);await load();}
+    catch(e:any){setError(e.message)}finally{setBusy(false)}
+  }
+  async function addSource(e:React.FormEvent){
+    e.preventDefault();setBusy(true);setError('');
+    try{await call('/api/admin/sources',{method:'POST',body:JSON.stringify({name:sourceName,url:sourceUrl,sourceType,enabled:false})});setSourceName('');setSourceUrl('');setNotice('تمت إضافة السورس. يبقى معطلاً إلى أن يتم فحص توافقه.');await load();}
+    catch(e:any){setError(e.message)}finally{setBusy(false)}
+  }
+  async function addApp(e:React.FormEvent){
+    e.preventDefault();setBusy(true);setError('');
+    try{const a=await call('/api/admin/apps',{method:'POST',body:JSON.stringify({name:appName,slug:appSlug,developer,description,iconUrl:iconUrl||undefined,published:false,featured:false})});setNewAppId(a.id);setNotice('تم إنشاء صفحة التطبيق. أضف ملف APK وإصداره أدناه.');setAppName('');setAppSlug('');setDeveloper('');setDescription('');setIconUrl('');await load();}
+    catch(e:any){setError(e.message)}finally{setBusy(false)}
+  }
+  async function uploadVersion(e:React.FormEvent){
+    e.preventDefault();if(!newAppId||!apk)return;setBusy(true);setError('');
+    try{
+      if(apk.size>500*1024*1024) throw new Error('حجم APK أكبر من 500MB');
+      const bytes=await apk.arrayBuffer();const digest=await crypto.subtle.digest('SHA-256',bytes);
+      const sha256=Array.from(new Uint8Array(digest)).map(x=>x.toString(16).padStart(2,'0')).join('');
+      const signed=await call('/api/admin/uploads/sign',{method:'POST',body:JSON.stringify({fileName:apk.name,contentType:'application/vnd.android.package-archive',sizeBytes:apk.size})});
+      const uploaded=await fetch(signed.uploadUrl,{method:'PUT',headers:{'Content-Type':'application/vnd.android.package-archive'},body:apk});
+      if(!uploaded.ok) throw new Error('فشل رفع الملف إلى التخزين الخاص. تحقق من إعداد CORS والتخزين.');
+      await call(`/api/admin/apps/${newAppId}/versions`,{method:'POST',body:JSON.stringify({versionName,versionCode:Number(versionCode),fileKey:signed.key,fileSizeBytes:apk.size,sha256,published:false})});
+      setNotice('تم رفع APK وإضافة الإصدار كمسودة. انشر التطبيق بعد مراجعته.');setApk(null);setNewAppId('');await load();
+    }catch(e:any){setError(e.message)}finally{setBusy(false)}
+  }
+  async function toggleSource(source:AnyRow){
+    try{await call(`/api/admin/sources/${source.id}`,{method:'PATCH',body:JSON.stringify({enabled:!source.enabled})});await load();}
+    catch(e:any){setError(e.message)}
+  }
+  async function revoke(path:string,label:string){
+    if(!confirm(`تأكيد ${label}؟`))return;
+    try{await call(path,{method:'POST',body:'{}'});setNotice('تم تنفيذ العملية.');await load();}
+    catch(e:any){setError(e.message)}
+  }
+  async function copyCodes(){await navigator.clipboard.writeText(codes.join('\n'));setNotice('تم نسخ الأكواد.');}
+  const filtered=useMemo(()=>items.filter(x=>JSON.stringify(x).toLowerCase().includes(search.toLowerCase())),[items,search]);
+
+  if(!token) return <div className="login-wrap"><div className="login-card"><div className="brand-mark">AS</div><span className="eyebrow">ANDROID STORE / CONTROL</span><h1>مرحباً بعودتك</h1><p>سجّل الدخول بحساب المدير للوصول إلى مركز إدارة المتجر.</p><form onSubmit={login}><label>البريد الإلكتروني<input type="email" required value={email} onChange={e=>setEmail(e.target.value)} placeholder="admin@example.com"/></label><label>كلمة المرور<input type="password" required value={password} onChange={e=>setPassword(e.target.value)} placeholder="••••••••••••"/></label>{loginError&&<div className="alert error">{loginError}</div>}<button className="primary full" disabled={loginBusy}>{loginBusy?'جارٍ التحقق…':'تسجيل الدخول'}</button></form><small>الاتصال: {API}</small></div></div>;
+
+  const nav:[Tab,string,string][]=[['overview','◫','نظرة عامة'],['apps','▦','التطبيقات'],['codes','⌁','أكواد الاشتراك'],['sources','⇄','السورسات'],['subscriptions','♧','الاشتراكات'],['users','♙','المستخدمون'],['audit','◷','سجل العمليات']];
+  return <div className="shell" dir="rtl">
+    <aside className="sidebar"><div className="brand"><div className="brand-mark">AS</div><div><b>ANDROID STORE</b><small>ADMIN CONSOLE</small></div></div><div className="side-label">القائمة الرئيسية</div><nav>{nav.map(([id,icon,label])=><button key={id} className={tab===id?'nav-item active':'nav-item'} onClick={()=>{setTab(id);setSearch('');setNotice('')}}><span>{icon}</span>{label}</button>)}</nav><div className="side-bottom"><div className="secure"><span>●</span><div><b>جلسة إدارية</b><small>اتصال محمي</small></div></div><button className="logout" onClick={logout}>↪ تسجيل الخروج</button></div></aside>
+    <main className="main"><header className="topbar"><div><span className="eyebrow">CONTROL CENTER / 2026</span><h1>{nav.find(n=>n[0]===tab)?.[2]}</h1><p>إدارة مركزية لتطبيقاتك واشتراكات المستخدمين.</p></div><div className="top-actions"><span className="admin-pill">● مدير</span><button className="ghost" onClick={load}>↻ تحديث</button></div></header>
+      {error&&<div className="alert error">{error}<button onClick={()=>setError('')}>×</button></div>}{notice&&<div className="alert success">{notice}<button onClick={()=>setNotice('')}>×</button></div>}
+      {tab==='overview'&&<><section className="stats">{[['المستخدمون','users','♙'],['اشتراكات فعالة','active_subscriptions','✦'],['التطبيقات','applications','▦'],['التنزيلات','downloads','↓'],['أكواد متاحة','available_codes','⌁'],['السورسات النشطة','active_sources','⇄']].map(([label,key,icon])=><article className="stat" key={key}><span className="stat-icon">{icon}</span><small>{label}</small><strong>{stats?.[key]??'—'}</strong></article>)}</section><section className="panel"><div className="panel-head"><div><h2>إجراءات سريعة</h2><p>انتقل مباشرة إلى المهام الأكثر استخداماً.</p></div></div><div className="quick-actions"><button onClick={()=>setTab('apps')}>＋ إضافة تطبيق</button><button onClick={()=>setTab('codes')}>⌁ توليد أكواد</button><button onClick={()=>setTab('sources')}>⇄ إدارة السورسات</button><button onClick={()=>setTab('subscriptions')}>♧ مراجعة الاشتراكات</button></div></section><section className="panel"><div className="panel-head"><div><h2>خطط الاشتراك</h2><p>المدد المعرفة في قاعدة البيانات.</p></div></div><div className="plan-grid">{plans.map(p=><div className="plan" key={p.id}><b>{p.name}</b><strong>{p.duration_days} يوم</strong><small>{p.active?'متاحة':'متوقفة'}</small></div>)}</div></section></>}
+      {tab==='codes'&&<><section className="panel"><div className="panel-head"><div><h2>مولّد أكواد الاشتراك</h2><p>تُنشأ الأكواد عشوائياً، وتُحفظ بصيغة Hash فقط. تظهر لك مرة واحدة.</p></div><span className="tag">SECURE GENERATOR</span></div><form className="form-grid" onSubmit={generateCodes}><label>خطة الاشتراك<select required value={planId} onChange={e=>setPlanId(e.target.value)}><option value="">اختر الخطة</option>{plans.map(p=><option key={p.id} value={p.id}>{p.name} — {p.duration_days} يوم</option>)}</select></label><label>عدد الأكواد<input type="number" min="1" max="500" value={codeCount} onChange={e=>setCodeCount(Number(e.target.value))}/></label><label className="wide">اسم المجموعة (اختياري)<input value={batchLabel} onChange={e=>setBatchLabel(e.target.value)} placeholder="مثلاً: دفعة ديسمبر"/></label><div className="wide"><button className="primary" disabled={busy||!planId}>＋ إنشاء الأكواد</button></div></form></section>{codes.length>0&&<section className="panel"><div className="panel-head"><div><h2>الأكواد الجديدة</h2><p>احتفظ بها الآن؛ لا يتم تخزين النص الأصلي.</p></div><button className="primary" onClick={copyCodes}>نسخ الكل</button></div><div className="code-list">{codes.map(c=><code key={c}>{c}</code>)}</div></section>}<TablePanel title="سجل الأكواد" rows={filtered} columns={['plan_name','status','redeemed_by','created_at','expires_at']} labels={['الخطة','الحالة','المستخدم','تاريخ الإنشاء','انتهاء الكود']}/></>}
+      {tab==='apps'&&<><section className="panel"><div className="panel-head"><div><h2>إضافة تطبيق جديد</h2><p>أنشئ بطاقة التطبيق أولاً ثم ارفع ملف APK الخاص به.</p></div></div><form className="form-grid" onSubmit={addApp}><label>اسم التطبيق<input required value={appName} onChange={e=>setAppName(e.target.value)}/></label><label>المعرّف (Slug)<input required value={appSlug} onChange={e=>setAppSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g,''))} placeholder="my-application"/></label><label>المطور<input required value={developer} onChange={e=>setDeveloper(e.target.value)}/></label><label>رابط الأيقونة<input type="url" value={iconUrl} onChange={e=>setIconUrl(e.target.value)}/></label><label className="wide">الوصف<textarea required minLength={10} value={description} onChange={e=>setDescription(e.target.value)}/></label><div className="wide"><button className="primary" disabled={busy}>إنشاء صفحة التطبيق</button></div></form></section>{newAppId&&<section className="panel"><div className="panel-head"><div><h2>رفع إصدار APK</h2><p>يُرفع الملف إلى التخزين الخاص عبر رابط مؤقت.</p></div></div><form className="form-grid" onSubmit={uploadVersion}><label>رقم الإصدار<input required value={versionName} onChange={e=>setVersionName(e.target.value)}/></label><label>Version Code<input type="number" min="1" required value={versionCode} onChange={e=>setVersionCode(e.target.value)}/></label><label className="wide">ملف APK<input type="file" accept=".apk,application/vnd.android.package-archive" required onChange={e=>setApk(e.target.files?.[0]||null)}/></label><div className="wide"><button className="primary" disabled={busy||!apk}>{busy?'جارٍ الرفع…':'رفع وإضافة الإصدار'}</button></div></form></section>}<TablePanel title="التطبيقات الحالية" rows={filtered} columns={['name','developer','category','featured','published','updated_at']} labels={['التطبيق','المطور','التصنيف','مميز','منشور','آخر تحديث']}/></>}
+      {tab==='sources'&&<><section className="panel"><div className="panel-head"><div><h2>إضافة سورس</h2><p>يُحفظ السورس معطلاً افتراضياً حتى تتم مراجعة نوع البيانات والتوافق.</p></div></div><form className="form-grid" onSubmit={addSource}><label>اسم السورس<input required value={sourceName} onChange={e=>setSourceName(e.target.value)}/></label><label>نوع السورس<select value={sourceType} onChange={e=>setSourceType(e.target.value)}><option value="json">JSON API</option><option value="fdroid-index">F-Droid Index</option><option value="custom-api">Custom API</option></select></label><label className="wide">رابط HTTPS<input type="url" required value={sourceUrl} onChange={e=>setSourceUrl(e.target.value)} placeholder="https://example.com/catalog.json"/></label><div className="wide"><button className="primary" disabled={busy}>＋ إضافة السورس</button></div></form></section><section className="panel"><div className="panel-head"><div><h2>السورسات المسجلة</h2><p>التفعيل لا يعني مزامنة تلقائية؛ موصلات الاستيراد تحتاج اختباراً قبل تشغيلها.</p></div></div><div className="table-wrap"><table><thead><tr><th>السورس</th><th>النوع</th><th>الرابط</th><th>الحالة</th><th>إجراء</th></tr></thead><tbody>{filtered.map(s=><tr key={s.id}><td>{s.name}</td><td>{s.source_type}</td><td className="url-cell">{s.url}</td><td><span className={s.enabled?'status good':'status muted'}>{s.enabled?'مفعّل':'معطّل'}</span></td><td><button className="small-btn" onClick={()=>toggleSource(s)}>{s.enabled?'تعطيل':'تفعيل'}</button></td></tr>)}</tbody></table></div></section></>}
+      {tab==='subscriptions'&&<TablePanel title="المشتركون" rows={filtered} columns={['email','display_name','plan_name','status','starts_at','ends_at']} labels={['البريد','الاسم','الخطة','الحالة','بداية الاشتراك','الانتهاء']} action={(r)=>revoke(`/api/admin/subscriptions/${r.id}/revoke`,'إلغاء الاشتراك')}/>}
+      {tab==='users'&&<TablePanel title="حسابات المستخدمين" rows={filtered} columns={['email','display_name','status','created_at']} labels={['البريد','الاسم','الحالة','تاريخ التسجيل']}/>}
+      {tab==='audit'&&<TablePanel title="سجل العمليات الإدارية" rows={filtered} columns={['actor_email','action','entity_type','result','created_at']} labels={['المدير','العملية','نوع العنصر','النتيجة','الوقت']}/>}
+      {busy&&<div className="loading">جارٍ تحميل البيانات…</div>}
+      {tab!=='overview'&&<div className="toolbar"><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="بحث في النتائج…"/><span>{filtered.length} نتيجة</span></div>}
+      <footer>ANDROID STORE <span>•</span> Admin Console <span>•</span> Protected workspace</footer>
+    </main>
+  </div>;
+}
+
+function TablePanel({title,rows,columns,labels,action}:{title:string;rows:AnyRow[];columns:string[];labels:string[];action?:(r:AnyRow)=>void}){
+  const fmt=(v:any)=>{if(v===true)return 'نعم';if(v===false)return 'لا';if(!v)return '—';if(typeof v==='string'&&/^\d{4}-\d\d-\d\dT/.test(v))return new Date(v).toLocaleString('ar-IQ');return String(v)};
+  return <section className="panel"><div className="panel-head"><div><h2>{title}</h2><p>البيانات الحقيقية المسترجعة من الخادم.</p></div></div><div className="table-wrap"><table><thead><tr>{labels.map(x=><th key={x}>{x}</th>)}{action&&<th>إجراء</th>}</tr></thead><tbody>{rows.map((r,i)=><tr key={r.id||i}>{columns.map(c=><td key={c}>{c==='status'?<span className={['active','available','success'].includes(r[c])?'status good':'status muted'}>{fmt(r[c])}</span>:fmt(r[c])}</td>)}{action&&<td><button className="danger small-btn" onClick={()=>action(r)}>إلغاء</button></td>}</tr>)}{rows.length===0&&<tr><td colSpan={columns.length+(action?1:0)} className="empty">لا توجد بيانات لعرضها حالياً.</td></tr>}</tbody></table></div></section>
+}
+createRoot(document.getElementById('root')!).render(<App/>);
