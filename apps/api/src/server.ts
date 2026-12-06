@@ -3,29 +3,403 @@ import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import jwt from '@fastify/jwt';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 
-const env = z.object({ PORT:z.coerce.number().default(4000), DATABASE_URL:z.string().default('postgresql://android_store:change-me@localhost:5432/android_store'), JWT_SECRET:z.string().min(16).default('development-only-change-me'), CORS_ORIGIN:z.string().default('http://localhost:5173') }).parse(process.env);
-const pool = new Pool({ connectionString: env.DATABASE_URL });
-const app = Fastify({ logger:true, trustProxy:true });
+const env = z.object({
+  NODE_ENV: z.enum(['development','test','production']).default('development'),
+  PORT: z.coerce.number().int().positive().default(4000),
+  DATABASE_URL: z.string().min(1),
+  JWT_SECRET: z.string().min(32),
+  CORS_ORIGIN: z.string().default('http://localhost:5173'),
+  ADMIN_EMAIL: z.string().email().optional(),
+  ADMIN_PASSWORD: z.string().min(12).optional(),
+  STORAGE_ENDPOINT: z.string().url().optional(),
+  STORAGE_BUCKET: z.string().default('android-store'),
+  STORAGE_ACCESS_KEY: z.string().optional(),
+  STORAGE_SECRET_KEY: z.string().optional(),
+  STORAGE_REGION: z.string().default('us-east-1'),
+}).parse(process.env);
+
+if (env.NODE_ENV === 'production' && (!env.STORAGE_ENDPOINT || !env.STORAGE_ACCESS_KEY || !env.STORAGE_SECRET_KEY)) {
+  throw new Error('Private object storage must be configured in production');
+}
+
+const pool = new Pool({ connectionString: env.DATABASE_URL, max: 15, idleTimeoutMillis: 30_000 });
+const app = Fastify({ logger: true, trustProxy: true, bodyLimit: 1_048_576 });
 await app.register(helmet);
-await app.register(cors, { origin: env.CORS_ORIGIN, credentials:true });
-await app.register(rateLimit, { max:100, timeWindow:'1 minute' });
-await app.register(jwt, { secret:env.JWT_SECRET, sign:{ expiresIn:'2h' } });
+await app.register(cors, { origin: env.CORS_ORIGIN.split(',').map(v => v.trim()), credentials: true });
+await app.register(rateLimit, { max: 100, timeWindow: '1 minute' });
+await app.register(jwt, { secret: env.JWT_SECRET, sign: { expiresIn: '2h' } });
 
-type AuthUser = { id:string; role:'user'|'admin' };
-const auth = async (req:any, reply:any) => { try { await req.jwtVerify(); } catch { return reply.code(401).send({error:'UNAUTHORIZED'}); } };
-const admin = async (req:any, reply:any) => { await auth(req,reply); if (reply.sent) return; if (req.user.role !== 'admin') return reply.code(403).send({error:'ADMIN_REQUIRED'}); };
+type AuthUser = { id: string; role: 'user' | 'admin' };
+const auth = async (req: any, reply: any) => {
+  try { await req.jwtVerify(); }
+  catch { return reply.code(401).send({ error: 'UNAUTHORIZED' }); }
+};
+const admin = async (req: any, reply: any) => {
+  await auth(req, reply);
+  if (reply.sent) return;
+  if (req.user.role !== 'admin') return reply.code(403).send({ error: 'ADMIN_REQUIRED' });
+};
+const hashCode = (value: string) => createHash('sha256').update(value.replace(/[^a-z0-9]/gi, '').toUpperCase()).digest('hex');
+const newCode = () => {
+  const raw = randomBytes(12).toString('hex').toUpperCase();
+  return `AST-${raw.match(/.{1,4}/g)!.join('-')}`;
+};
+const audit = async (actorId: string | null, action: string, entityType: string, entityId: string | null, result = 'success', metadata: object = {}) => {
+  await pool.query(
+    'INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,result,metadata) VALUES($1,$2,$3,$4,$5,$6)',
+    [actorId, action, entityType, entityId, result, JSON.stringify(metadata)]
+  ).catch(error => app.log.error({ error, action }, 'audit log write failed'));
+};
+const securityLog = async (userId: string | null, event: string, ip: string, metadata: object = {}) => {
+  await pool.query('INSERT INTO security_logs(user_id,event,ip,metadata) VALUES($1,$2,$3,$4)', [userId, event, ip, JSON.stringify(metadata)]).catch(() => {});
+};
+const tokenFor = (user: AuthUser) => app.jwt.sign(user);
 
-app.get('/health', async () => ({ ok:true, service:'android-store-api', serverTime:new Date().toISOString() }));
-app.post('/api/auth/register', async (req, reply) => { const body=z.object({email:z.string().email(),password:z.string().min(10),displayName:z.string().min(2).max(80)}).parse(req.body); const hash=await bcrypt.hash(body.password,12); try { const {rows}=await pool.query('INSERT INTO users(email,password_hash,display_name) VALUES($1,$2,$3) RETURNING id,email,display_name',[body.email,hash,body.displayName]); const user={id:rows[0].id,role:'user'}; return reply.code(201).send({user,token:app.jwt.sign(user)}); } catch(e:any) { if(e.code==='23505') return reply.code(409).send({error:'EMAIL_EXISTS'}); throw e; } });
-app.post('/api/auth/login', async (req, reply) => { const body=z.object({email:z.string().email(),password:z.string()}).parse(req.body); const {rows}=await pool.query('SELECT u.id,u.email,u.password_hash,u.status,COALESCE(r.name,\'user\') role FROM users u LEFT JOIN user_roles ur ON ur.user_id=u.id LEFT JOIN roles r ON r.id=ur.role_id WHERE u.email=$1',[body.email]); const u=rows[0]; if(!u || u.status!=='active' || !(await bcrypt.compare(body.password,u.password_hash))) return reply.code(401).send({error:'INVALID_CREDENTIALS'}); const user={id:u.id,role:u.role==='admin'?'admin':'user'} as AuthUser; return {user,token:app.jwt.sign(user)}; });
-app.get('/api/apps', async (req) => { const q=z.object({search:z.string().optional(),featured:z.coerce.boolean().optional(),category:z.string().optional()}).parse(req.query); const values:any[]=[]; const where=['a.published=true']; if(q.search){values.push(`%${q.search}%`);where.push(`(a.name ILIKE $${values.length} OR a.description ILIKE $${values.length})`)} if(q.featured!==undefined){values.push(q.featured);where.push(`a.featured=$${values.length}`)} const {rows}=await pool.query(`SELECT a.id,a.slug,a.name,a.developer,a.description,a.icon_url,a.featured,c.name category,(SELECT json_build_object('versionName',v.version_name,'versionCode',v.version_code,'sizeBytes',v.file_size_bytes) FROM application_versions v WHERE v.application_id=a.id AND v.published=true ORDER BY v.version_code DESC LIMIT 1) latest_version FROM applications a LEFT JOIN application_categories c ON c.id=a.category_id WHERE ${where.join(' AND ')} ORDER BY a.featured DESC,a.updated_at DESC`,values); return {items:rows}; });
-app.get('/api/apps/:slug', async (req, reply) => { const {rows}=await pool.query('SELECT a.*,c.name category,(SELECT json_agg(v ORDER BY v.version_code DESC) FROM application_versions v WHERE v.application_id=a.id AND v.published=true) versions FROM applications a LEFT JOIN application_categories c ON c.id=a.category_id WHERE a.slug=$1 AND a.published=true',[ (req.params as any).slug ]); if(!rows[0]) return reply.code(404).send({error:'APP_NOT_FOUND'}); return rows[0]; });
-app.post('/api/downloads/:versionId', {preHandler:auth}, async (req:any, reply) => { const {rows:s}=await pool.query("SELECT 1 FROM subscriptions WHERE user_id=$1 AND status='active' AND ends_at>now() LIMIT 1",[req.user.id]); if(!s[0]) return reply.code(402).send({error:'ACTIVE_SUBSCRIPTION_REQUIRED'}); const {rows:v}=await pool.query("SELECT id,file_key FROM application_versions WHERE id=$1 AND published=true",[req.params.versionId]); if(!v[0]) return reply.code(404).send({error:'VERSION_NOT_FOUND'}); await pool.query('INSERT INTO downloads(user_id,application_version_id,ip) VALUES($1,$2,$3)',[req.user.id,v[0].id,req.ip]); return {downloadUrl:`/api/downloads/signed/${v[0].id}`,expiresInSeconds:300}; });
-app.post('/api/admin/plans', {preHandler:admin}, async (req:any, reply) => { const b=z.object({name:z.string().min(2),durationDays:z.number().int().positive()}).parse(req.body); const {rows}=await pool.query('INSERT INTO subscription_plans(name,duration_days) VALUES($1,$2) RETURNING *',[b.name,b.durationDays]); return reply.code(201).send(rows[0]); });
-app.get('/api/admin/stats', {preHandler:admin}, async () => { const {rows}=await pool.query("SELECT (SELECT count(*) FROM users) users,(SELECT count(*) FROM subscriptions WHERE status='active' AND ends_at>now()) active_subscriptions,(SELECT count(*) FROM applications) applications,(SELECT count(*) FROM downloads) downloads,(SELECT count(*) FROM activation_codes WHERE status='available') available_codes"); return rows[0]; });
-app.setErrorHandler((error,_,reply)=>{ if(error instanceof z.ZodError) return reply.code(400).send({error:'VALIDATION_ERROR',details:error.issues}); app.log.error(error); return reply.code(500).send({error:'INTERNAL_ERROR'}); });
-app.listen({port:env.PORT,host:'0.0.0.0'}).catch(err=>{app.log.error(err);process.exit(1)});
+function awsEncode(value: string) {
+  return encodeURIComponent(value).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+function hmac(key: Buffer | string, value: string, encoding?: 'hex') {
+  return createHmac('sha256', key).update(value).digest(encoding);
+}
+function signingKey(secret: string, date: string, region: string) {
+  const kDate = hmac(`AWS4${secret}`, date) as Buffer;
+  const kRegion = hmac(kDate, region) as Buffer;
+  const kService = hmac(kRegion, 's3') as Buffer;
+  return hmac(kService, 'aws4_request') as Buffer;
+}
+function presignS3(method: 'GET' | 'PUT', objectKey: string, expiresSeconds: number) {
+  if (!env.STORAGE_ENDPOINT || !env.STORAGE_ACCESS_KEY || !env.STORAGE_SECRET_KEY) throw new Error('STORAGE_NOT_CONFIGURED');
+  const endpoint = new URL(env.STORAGE_ENDPOINT);
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
+  const date = amzDate.slice(0, 8);
+  const scope = `${date}/${env.STORAGE_REGION}/s3/aws4_request`;
+  const path = `/${env.STORAGE_BUCKET}/${objectKey.split('/').map(awsEncode).join('/')}`;
+  const params: Record<string,string> = {
+    'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
+    'X-Amz-Credential': `${env.STORAGE_ACCESS_KEY}/${scope}`,
+    'X-Amz-Date': amzDate,
+    'X-Amz-Expires': String(expiresSeconds),
+    'X-Amz-SignedHeaders': 'host',
+  };
+  const canonicalQuery = Object.keys(params).sort().map(k => `${awsEncode(k)}=${awsEncode(params[k])}`).join('&');
+  const canonicalRequest = [method, path, canonicalQuery, `host:${endpoint.host}\n`, 'host', 'UNSIGNED-PAYLOAD'].join('\n');
+  const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, createHash('sha256').update(canonicalRequest).digest('hex')].join('\n');
+  const signature = hmac(signingKey(env.STORAGE_SECRET_KEY, date, env.STORAGE_REGION), stringToSign, 'hex') as string;
+  return `${endpoint.origin}${path}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+}
+function validateSourceUrl(value: string) {
+  const url = new URL(value);
+  if (url.protocol !== 'https:') throw new Error('SOURCE_HTTPS_REQUIRED');
+  const host = url.hostname.toLowerCase();
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') ||
+      /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host === '::1' || host.startsWith('fc') || host.startsWith('fd')) {
+    throw new Error('SOURCE_PRIVATE_HOST_BLOCKED');
+  }
+  return url.toString();
+}
+
+async function bootstrapAdmin() {
+  if (!env.ADMIN_EMAIL || !env.ADMIN_PASSWORD) return;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query(
+      'INSERT INTO users(email,password_hash,display_name) VALUES($1,$2,$3) ON CONFLICT(email) DO UPDATE SET updated_at=now() RETURNING id',
+      [env.ADMIN_EMAIL, await bcrypt.hash(env.ADMIN_PASSWORD, 12), 'Store Owner']
+    );
+    await client.query("INSERT INTO user_roles(user_id,role_id) SELECT $1,id FROM roles WHERE name='admin' ON CONFLICT DO NOTHING", [rows[0].id]);
+    await client.query('COMMIT');
+    app.log.info('Configured bootstrap admin account');
+  } catch (error) { await client.query('ROLLBACK'); throw error; }
+  finally { client.release(); }
+}
+
+app.get('/health', async () => ({ ok: true, service: 'android-store-api', serverTime: new Date().toISOString() }));
+
+app.post('/api/auth/register', async (req, reply) => {
+  const body = z.object({ email: z.string().email().max(254), password: z.string().min(10).max(128), displayName: z.string().trim().min(2).max(80) }).parse(req.body);
+  const passwordHash = await bcrypt.hash(body.password, 12);
+  try {
+    const { rows } = await pool.query('INSERT INTO users(email,password_hash,display_name) VALUES($1,$2,$3) RETURNING id,email,display_name', [body.email, passwordHash, body.displayName]);
+    const user: AuthUser = { id: rows[0].id, role: 'user' };
+    return reply.code(201).send({ user: rows[0], token: tokenFor(user) });
+  } catch (error: any) {
+    if (error.code === '23505') return reply.code(409).send({ error: 'EMAIL_EXISTS' });
+    throw error;
+  }
+});
+
+app.post('/api/auth/login', async (req: any, reply) => {
+  const body = z.object({ email: z.string().email(), password: z.string().min(1).max(128) }).parse(req.body);
+  const { rows } = await pool.query(
+    "SELECT u.id,u.email,u.display_name,u.password_hash,u.status,COALESCE(bool_or(r.name='admin'),false) AS is_admin FROM users u LEFT JOIN user_roles ur ON ur.user_id=u.id LEFT JOIN roles r ON r.id=ur.role_id WHERE u.email=$1 GROUP BY u.id",
+    [body.email]
+  );
+  const userRow = rows[0];
+  if (!userRow || userRow.status !== 'active' || !(await bcrypt.compare(body.password, userRow.password_hash))) {
+    await securityLog(userRow?.id ?? null, 'login_failed', req.ip, { email: body.email });
+    return reply.code(401).send({ error: 'INVALID_CREDENTIALS' });
+  }
+  const user: AuthUser = { id: userRow.id, role: userRow.is_admin ? 'admin' : 'user' };
+  return { user: { id: userRow.id, email: userRow.email, displayName: userRow.display_name, role: user.role }, token: tokenFor(user) };
+});
+
+app.get('/api/auth/me', { preHandler: auth }, async (req: any) => {
+  const { rows } = await pool.query('SELECT id,email,display_name,status FROM users WHERE id=$1', [req.user.id]);
+  const { rows: subs } = await pool.query("SELECT s.status,s.starts_at,s.ends_at,p.name plan_name FROM subscriptions s JOIN subscription_plans p ON p.id=s.plan_id WHERE s.user_id=$1 ORDER BY s.ends_at DESC LIMIT 1", [req.user.id]);
+  return { user: rows[0], subscription: subs[0] ?? null };
+});
+
+app.get('/api/subscriptions/me', { preHandler: auth }, async (req: any) => {
+  const { rows } = await pool.query("SELECT s.id,s.status,s.starts_at,s.ends_at,p.name plan_name,p.duration_days FROM subscriptions s JOIN subscription_plans p ON p.id=s.plan_id WHERE s.user_id=$1 ORDER BY s.created_at DESC", [req.user.id]);
+  return { items: rows };
+});
+
+app.post('/api/subscriptions/redeem', { preHandler: auth }, async (req: any, reply) => {
+  const body = z.object({ code: z.string().trim().min(8).max(64) }).parse(req.body);
+  const client: PoolClient = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query(
+      "SELECT c.id,c.status,c.starts_at,c.expires_at,c.redeemed_by,p.id plan_id,p.duration_days,p.active FROM activation_codes c JOIN subscription_plans p ON p.id=c.plan_id WHERE c.code_hash=$1 FOR UPDATE OF c",
+      [hashCode(body.code)]
+    );
+    const code = rows[0];
+    if (!code || code.status !== 'available' || !code.active || (code.starts_at && new Date(code.starts_at) > new Date()) || (code.expires_at && new Date(code.expires_at) <= new Date())) {
+      await client.query('ROLLBACK');
+      await securityLog(req.user.id, 'activation_code_rejected', req.ip);
+      return reply.code(400).send({ error: 'INVALID_OR_UNAVAILABLE_CODE' });
+    }
+    const { rows: active } = await client.query("SELECT id,ends_at FROM subscriptions WHERE user_id=$1 AND status='active' AND ends_at>now() ORDER BY ends_at DESC LIMIT 1 FOR UPDATE", [req.user.id]);
+    const startsAt = active[0]?.ends_at ?? new Date();
+    const { rows: inserted } = await client.query(
+      "INSERT INTO subscriptions(user_id,plan_id,activation_code_id,status,starts_at,ends_at) VALUES($1,$2,$3,'active',GREATEST(now(),$4::timestamptz),GREATEST(now(),$4::timestamptz)+($5::int * interval '1 day')) RETURNING id,starts_at,ends_at",
+      [req.user.id, code.plan_id, code.id, startsAt, code.duration_days]
+    );
+    await client.query("UPDATE activation_codes SET status='redeemed',redeemed_by=$1,redeemed_at=now() WHERE id=$2", [req.user.id, code.id]);
+    await client.query('COMMIT');
+    await audit(req.user.id, 'subscription.redeem', 'subscription', inserted[0].id);
+    return { ok: true, subscription: inserted[0] };
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
+});
+
+app.get('/api/apps', async (req) => {
+  const q = z.object({ search: z.string().max(100).optional(), featured: z.coerce.boolean().optional(), category: z.string().max(80).optional() }).parse(req.query);
+  const values: any[] = [];
+  const where = ['a.published=true'];
+  if (q.search) { values.push(`%${q.search}%`); where.push(`(a.name ILIKE $${values.length} OR a.description ILIKE $${values.length})`); }
+  if (q.featured !== undefined) { values.push(q.featured); where.push(`a.featured=$${values.length}`); }
+  if (q.category) { values.push(q.category); where.push(`c.slug=$${values.length}`); }
+  const { rows } = await pool.query(
+    `SELECT a.id,a.slug,a.name,a.developer,a.description,a.icon_url,a.featured,c.name category,c.slug category_slug,
+      (SELECT json_build_object('id',v.id,'versionName',v.version_name,'versionCode',v.version_code,'sizeBytes',v.file_size_bytes,'sha256',v.sha256,'minAndroidSdk',v.min_android_sdk)
+       FROM application_versions v WHERE v.application_id=a.id AND v.published=true ORDER BY v.version_code DESC LIMIT 1) latest_version
+     FROM applications a LEFT JOIN application_categories c ON c.id=a.category_id WHERE ${where.join(' AND ')}
+     ORDER BY a.featured DESC,a.updated_at DESC LIMIT 100`, values
+  );
+  return { items: rows };
+});
+
+app.get('/api/apps/:slug', async (req: any, reply) => {
+  const { rows } = await pool.query(
+    'SELECT a.id,a.slug,a.name,a.developer,a.description,a.icon_url,a.featured,c.name category,c.slug category_slug,(SELECT json_agg(json_build_object(\'id\',v.id,\'versionName\',v.version_name,\'versionCode\',v.version_code,\'sizeBytes\',v.file_size_bytes,\'minAndroidSdk\',v.min_android_sdk) ORDER BY v.version_code DESC) FROM application_versions v WHERE v.application_id=a.id AND v.published=true) versions FROM applications a LEFT JOIN application_categories c ON c.id=a.category_id WHERE a.slug=$1 AND a.published=true',
+    [req.params.slug]
+  );
+  if (!rows[0]) return reply.code(404).send({ error: 'APP_NOT_FOUND' });
+  return rows[0];
+});
+
+app.post('/api/downloads/:versionId', { preHandler: auth }, async (req: any, reply) => {
+  const { rows: subs } = await pool.query("SELECT 1 FROM subscriptions WHERE user_id=$1 AND status='active' AND starts_at<=now() AND ends_at>now() LIMIT 1", [req.user.id]);
+  if (!subs[0]) return reply.code(402).send({ error: 'ACTIVE_SUBSCRIPTION_REQUIRED' });
+  const { rows } = await pool.query(
+    "SELECT v.id,v.file_key,v.file_size_bytes,v.sha256,a.id application_id FROM application_versions v JOIN applications a ON a.id=v.application_id WHERE v.id=$1 AND v.published=true AND a.published=true",
+    [req.params.versionId]
+  );
+  if (!rows[0]) return reply.code(404).send({ error: 'VERSION_NOT_FOUND' });
+  let downloadUrl: string;
+  try { downloadUrl = presignS3('GET', rows[0].file_key, 120); }
+  catch { return reply.code(503).send({ error: 'DOWNLOAD_STORAGE_UNAVAILABLE' }); }
+  await pool.query('INSERT INTO downloads(user_id,application_version_id,ip) VALUES($1,$2,$3)', [req.user.id, rows[0].id, req.ip]);
+  return { downloadUrl, expiresInSeconds: 120, sizeBytes: rows[0].file_size_bytes, sha256: rows[0].sha256 };
+});
+
+app.get('/api/admin/stats', { preHandler: admin }, async () => {
+  const { rows } = await pool.query(
+    "SELECT (SELECT count(*) FROM users) users,(SELECT count(*) FROM subscriptions WHERE status='active' AND starts_at<=now() AND ends_at>now()) active_subscriptions,(SELECT count(*) FROM applications) applications,(SELECT count(*) FROM downloads) downloads,(SELECT count(*) FROM activation_codes WHERE status='available') available_codes,(SELECT count(*) FROM sources WHERE enabled=true) active_sources"
+  );
+  return rows[0];
+});
+
+app.get('/api/admin/plans', { preHandler: admin }, async () => {
+  const { rows } = await pool.query('SELECT * FROM subscription_plans ORDER BY duration_days');
+  return { items: rows };
+});
+app.post('/api/admin/plans', { preHandler: admin }, async (req: any, reply) => {
+  const body = z.object({ name: z.string().trim().min(2).max(50), durationDays: z.number().int().positive().max(3650) }).parse(req.body);
+  const { rows } = await pool.query('INSERT INTO subscription_plans(name,duration_days) VALUES($1,$2) RETURNING *', [body.name, body.durationDays]);
+  await audit(req.user.id, 'plan.create', 'subscription_plan', rows[0].id);
+  return reply.code(201).send(rows[0]);
+});
+
+app.post('/api/admin/codes/generate', { preHandler: admin }, async (req: any, reply) => {
+  const body = z.object({ planId: z.string().uuid(), count: z.number().int().min(1).max(500), label: z.string().max(100).optional(), expiresAt: z.string().datetime().optional() }).parse(req.body);
+  const client = await pool.connect();
+  const codes: string[] = [];
+  try {
+    await client.query('BEGIN');
+    const { rows: plans } = await client.query('SELECT id FROM subscription_plans WHERE id=$1 AND active=true FOR SHARE', [body.planId]);
+    if (!plans[0]) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'PLAN_NOT_FOUND' }); }
+    const { rows: batches } = await client.query('INSERT INTO activation_code_batches(label,created_by) VALUES($1,$2) RETURNING id', [body.label ?? null, req.user.id]);
+    for (let i = 0; i < body.count; i++) {
+      let code = newCode();
+      let attempts = 0;
+      while (attempts++ < 5) {
+        try {
+          await client.query('INSERT INTO activation_codes(code_hash,plan_id,batch_id,expires_at) VALUES($1,$2,$3,$4)', [hashCode(code), body.planId, batches[0].id, body.expiresAt ?? null]);
+          break;
+        } catch (error: any) {
+          if (error.code !== '23505' || attempts >= 5) throw error;
+          code = newCode();
+        }
+      }
+      codes.push(code);
+    }
+    await client.query('COMMIT');
+    await audit(req.user.id, 'activation_codes.generate', 'activation_code_batch', batches[0].id, 'success', { count: codes.length, planId: body.planId });
+    return reply.code(201).send({ batchId: batches[0].id, count: codes.length, codes, warning: 'These codes are shown once. Copy or export them now; only hashes are stored.' });
+  } catch (error) { await client.query('ROLLBACK'); throw error; }
+  finally { client.release(); }
+});
+
+app.get('/api/admin/codes', { preHandler: admin }, async (req: any) => {
+  const q = z.object({ status: z.enum(['available','redeemed','expired','revoked']).optional(), limit: z.coerce.number().int().min(1).max(200).default(100) }).parse(req.query);
+  const values: any[] = [];
+  const where = [];
+  if (q.status) { values.push(q.status); where.push(`c.status=$${values.length}`); }
+  values.push(q.limit);
+  const { rows } = await pool.query(
+    `SELECT c.id,c.status,c.created_at,c.redeemed_at,c.expires_at,u.email redeemed_by,p.name plan_name,b.label batch_label FROM activation_codes c JOIN subscription_plans p ON p.id=c.plan_id LEFT JOIN users u ON u.id=c.redeemed_by LEFT JOIN activation_code_batches b ON b.id=c.batch_id ${where.length ? 'WHERE '+where.join(' AND ') : ''} ORDER BY c.created_at DESC LIMIT $${values.length}`, values
+  );
+  return { items: rows };
+});
+app.post('/api/admin/codes/:id/revoke', { preHandler: admin }, async (req: any, reply) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const { rows } = await pool.query("UPDATE activation_codes SET status='revoked' WHERE id=$1 AND status='available' RETURNING id", [id]);
+  if (!rows[0]) return reply.code(409).send({ error: 'CODE_NOT_AVAILABLE' });
+  await audit(req.user.id, 'activation_code.revoke', 'activation_code', id);
+  return { ok: true };
+});
+
+app.get('/api/admin/apps', { preHandler: admin }, async () => {
+  const { rows } = await pool.query('SELECT a.*,c.name category FROM applications a LEFT JOIN application_categories c ON c.id=a.category_id ORDER BY a.created_at DESC');
+  return { items: rows };
+});
+app.post('/api/admin/apps', { preHandler: admin }, async (req: any, reply) => {
+  const body = z.object({ name: z.string().trim().min(2).max(120), slug: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(140), developer: z.string().min(2).max(120), description: z.string().min(10).max(5000), iconUrl: z.string().url().optional(), categoryId: z.string().uuid().optional(), featured: z.boolean().default(false), published: z.boolean().default(false) }).parse(req.body);
+  const { rows } = await pool.query('INSERT INTO applications(slug,name,developer,description,icon_url,category_id,featured,published) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *', [body.slug, body.name, body.developer, body.description, body.iconUrl ?? null, body.categoryId ?? null, body.featured, body.published]);
+  await audit(req.user.id, 'application.create', 'application', rows[0].id);
+  return reply.code(201).send(rows[0]);
+});
+app.patch('/api/admin/apps/:id', { preHandler: admin }, async (req: any, reply) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const body = z.object({ name: z.string().min(2).max(120).optional(), developer: z.string().min(2).max(120).optional(), description: z.string().min(10).max(5000).optional(), iconUrl: z.string().url().nullable().optional(), featured: z.boolean().optional(), published: z.boolean().optional() }).parse(req.body);
+  const fields: string[] = []; const values: any[] = [];
+  for (const [key,column] of Object.entries({ name:'name', developer:'developer', description:'description', iconUrl:'icon_url', featured:'featured', published:'published' })) {
+    if ((body as any)[key] !== undefined) { values.push((body as any)[key]); fields.push(`${column}=$${values.length}`); }
+  }
+  if (!fields.length) return reply.code(400).send({ error: 'NO_CHANGES' });
+  values.push(id);
+  const { rows } = await pool.query(`UPDATE applications SET ${fields.join(',')},updated_at=now() WHERE id=$${values.length} RETURNING *`, values);
+  if (!rows[0]) return reply.code(404).send({ error: 'APP_NOT_FOUND' });
+  await audit(req.user.id, 'application.update', 'application', id);
+  return rows[0];
+});
+app.post('/api/admin/apps/:id/versions', { preHandler: admin }, async (req: any, reply) => {
+  const body = z.object({ versionName: z.string().min(1).max(40), versionCode: z.number().int().positive(), fileKey: z.string().min(5).max(500), fileSizeBytes: z.number().int().positive().max(500*1024*1024), sha256: z.string().regex(/^[a-f0-9]{64}$/i), minAndroidSdk: z.number().int().min(21).max(40).optional(), published: z.boolean().default(false) }).parse(req.body);
+  const { rows } = await pool.query('INSERT INTO application_versions(application_id,version_name,version_code,file_key,file_size_bytes,sha256,min_android_sdk,published) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *', [req.params.id, body.versionName, body.versionCode, body.fileKey, body.fileSizeBytes, body.sha256.toLowerCase(), body.minAndroidSdk ?? null, body.published]);
+  await audit(req.user.id, 'application.version.create', 'application_version', rows[0].id);
+  return reply.code(201).send(rows[0]);
+});
+
+app.post('/api/admin/uploads/sign', { preHandler: admin }, async (req: any, reply) => {
+  const body = z.object({ fileName: z.string().min(1).max(180), contentType: z.literal('application/vnd.android.package-archive'), sizeBytes: z.number().int().positive().max(500*1024*1024) }).parse(req.body);
+  const safeName = body.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const key = `apps/${randomBytes(16).toString('hex')}/${safeName}`;
+  let uploadUrl: string;
+  try { uploadUrl = presignS3('PUT', key, 300); }
+  catch { return reply.code(503).send({ error: 'UPLOAD_STORAGE_UNAVAILABLE' }); }
+  return { key, uploadUrl, expiresInSeconds: 300, requiredHeaders: { 'Content-Type': body.contentType }, maxSizeBytes: 500*1024*1024 };
+});
+
+app.get('/api/admin/sources', { preHandler: admin }, async () => {
+  const { rows } = await pool.query('SELECT id,name,url,source_type,description,icon_url,enabled,last_synced_at,created_at FROM sources ORDER BY created_at DESC');
+  return { items: rows };
+});
+app.post('/api/admin/sources', { preHandler: admin }, async (req: any, reply) => {
+  const body = z.object({ name: z.string().min(2).max(100), url: z.string().url(), sourceType: z.enum(['json','fdroid-index','custom-api']), description: z.string().max(1000).optional(), iconUrl: z.string().url().optional(), enabled: z.boolean().default(false) }).parse(req.body);
+  const safeUrl = validateSourceUrl(body.url);
+  const { rows } = await pool.query('INSERT INTO sources(name,url,source_type,description,icon_url,enabled) VALUES($1,$2,$3,$4,$5,$6) RETURNING *', [body.name, safeUrl, body.sourceType, body.description ?? null, body.iconUrl ?? null, body.enabled]);
+  await audit(req.user.id, 'source.create', 'source', rows[0].id);
+  return reply.code(201).send(rows[0]);
+});
+app.patch('/api/admin/sources/:id', { preHandler: admin }, async (req: any, reply) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const body = z.object({ name: z.string().min(2).max(100).optional(), url: z.string().url().optional(), description: z.string().max(1000).nullable().optional(), enabled: z.boolean().optional() }).parse(req.body);
+  if (body.url) validateSourceUrl(body.url);
+  const { rows } = await pool.query('UPDATE sources SET name=COALESCE($2,name),url=COALESCE($3,url),description=COALESCE($4,description),enabled=COALESCE($5,enabled) WHERE id=$1 RETURNING *', [id, body.name ?? null, body.url ?? null, body.description ?? null, body.enabled ?? null]);
+  if (!rows[0]) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  await audit(req.user.id, 'source.update', 'source', id);
+  return rows[0];
+});
+app.delete('/api/admin/sources/:id', { preHandler: admin }, async (req: any, reply) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const { rowCount } = await pool.query('DELETE FROM sources WHERE id=$1', [id]);
+  if (!rowCount) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  await audit(req.user.id, 'source.delete', 'source', id);
+  return { ok: true };
+});
+
+app.get('/api/admin/users', { preHandler: admin }, async (req: any) => {
+  const q = z.object({ search: z.string().max(100).optional(), limit: z.coerce.number().int().min(1).max(200).default(100) }).parse(req.query);
+  const values: any[] = []; let where = '';
+  if (q.search) { values.push(`%${q.search}%`); where = `WHERE email::text ILIKE $${values.length} OR display_name ILIKE $${values.length}`; }
+  values.push(q.limit);
+  const { rows } = await pool.query(`SELECT id,email,display_name,status,created_at FROM users ${where} ORDER BY created_at DESC LIMIT $${values.length}`, values);
+  return { items: rows };
+});
+app.get('/api/admin/subscriptions', { preHandler: admin }, async () => {
+  const { rows } = await pool.query('SELECT s.id,s.status,s.starts_at,s.ends_at,u.email,u.display_name,p.name plan_name FROM subscriptions s JOIN users u ON u.id=s.user_id JOIN subscription_plans p ON p.id=s.plan_id ORDER BY s.created_at DESC LIMIT 300');
+  return { items: rows };
+});
+app.post('/api/admin/subscriptions/:id/revoke', { preHandler: admin }, async (req: any, reply) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const { rows } = await pool.query("UPDATE subscriptions SET status='revoked',updated_at=now() WHERE id=$1 AND status='active' RETURNING id,user_id", [id]);
+  if (!rows[0]) return reply.code(404).send({ error: 'ACTIVE_SUBSCRIPTION_NOT_FOUND' });
+  await audit(req.user.id, 'subscription.revoke', 'subscription', id);
+  return { ok: true };
+});
+app.get('/api/admin/audit', { preHandler: admin }, async () => {
+  const { rows } = await pool.query('SELECT a.*,u.email actor_email FROM audit_logs a LEFT JOIN users u ON u.id=a.actor_id ORDER BY a.created_at DESC LIMIT 300');
+  return { items: rows };
+});
+
+app.setErrorHandler((error: any, _request, reply) => {
+  if (error instanceof z.ZodError) return reply.code(400).send({ error: 'VALIDATION_ERROR', details: error.issues });
+  if (error.code === '23505') return reply.code(409).send({ error: 'DUPLICATE_RESOURCE' });
+  app.log.error(error);
+  return reply.code(500).send({ error: 'INTERNAL_ERROR' });
+});
+
+await bootstrapAdmin();
+app.listen({ port: env.PORT, host: '0.0.0.0' }).catch(error => { app.log.error(error); process.exit(1); });
