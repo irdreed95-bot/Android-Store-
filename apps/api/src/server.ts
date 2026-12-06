@@ -6,7 +6,7 @@ import jwt from '@fastify/jwt';
 import { Pool, type PoolClient } from 'pg';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { generateActivationCode, hashActivationCode } from './security.js';
 
 const env = z.object({
@@ -101,42 +101,6 @@ async function signedDownloadUrl(key: string, expiresIn: number) {
   return absoluteStorageUrl(value);
 }
 
-function awsEncode(value: string) {
-  return encodeURIComponent(value).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-}
-function hmac(key: Buffer | string, value: string): Buffer;
-function hmac(key: Buffer | string, value: string, encoding: 'hex'): string;
-function hmac(key: Buffer | string, value: string, encoding?: 'hex'): Buffer | string {
-  const digest = createHmac('sha256', key).update(value);
-  return encoding ? digest.digest(encoding) : digest.digest();
-}
-function signingKey(secret: string, date: string, region: string) {
-  const kDate = hmac(`AWS4${secret}`, date) as Buffer;
-  const kRegion = hmac(kDate, region) as Buffer;
-  const kService = hmac(kRegion, 's3') as Buffer;
-  return hmac(kService, 'aws4_request') as Buffer;
-}
-function presignS3(method: 'GET' | 'PUT', objectKey: string, expiresSeconds: number) {
-  if (!env.STORAGE_ENDPOINT || !env.STORAGE_ACCESS_KEY || !env.STORAGE_SECRET_KEY) throw new Error('STORAGE_NOT_CONFIGURED');
-  const endpoint = new URL(env.STORAGE_ENDPOINT);
-  const now = new Date();
-  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
-  const date = amzDate.slice(0, 8);
-  const scope = `${date}/${env.STORAGE_REGION}/s3/aws4_request`;
-  const path = `/${env.STORAGE_BUCKET}/${objectKey.split('/').map(awsEncode).join('/')}`;
-  const params: Record<string,string> = {
-    'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
-    'X-Amz-Credential': `${env.STORAGE_ACCESS_KEY}/${scope}`,
-    'X-Amz-Date': amzDate,
-    'X-Amz-Expires': String(expiresSeconds),
-    'X-Amz-SignedHeaders': 'host',
-  };
-  const canonicalQuery = Object.keys(params).sort().map(k => `${awsEncode(k)}=${awsEncode(params[k])}`).join('&');
-  const canonicalRequest = [method, path, canonicalQuery, `host:${endpoint.host}\n`, 'host', 'UNSIGNED-PAYLOAD'].join('\n');
-  const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, createHash('sha256').update(canonicalRequest).digest('hex')].join('\n');
-  const signature = hmac(signingKey(env.STORAGE_SECRET_KEY, date, env.STORAGE_REGION), stringToSign, 'hex') as string;
-  return `${endpoint.origin}${path}?${canonicalQuery}&X-Amz-Signature=${signature}`;
-}
 function validateSourceUrl(value: string) {
   const url = new URL(value);
   if (url.protocol !== 'https:') throw new Error('SOURCE_HTTPS_REQUIRED');
