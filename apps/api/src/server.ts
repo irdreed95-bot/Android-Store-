@@ -39,6 +39,12 @@ type AuthUser = { id: string; role: 'user' | 'admin' };
 const auth = async (req: any, reply: any) => {
   try { await req.jwtVerify(); }
   catch { return reply.code(401).send({ error: 'UNAUTHORIZED' }); }
+  const { rows } = await pool.query(
+    "SELECT u.status,COALESCE(bool_or(r.name='admin'),false) AS is_admin FROM users u LEFT JOIN user_roles ur ON ur.user_id=u.id LEFT JOIN roles r ON r.id=ur.role_id WHERE u.id=$1 GROUP BY u.id",
+    [req.user.id]
+  );
+  if (!rows[0] || rows[0].status !== 'active') return reply.code(401).send({ error: 'ACCOUNT_DISABLED' });
+  req.user.role = rows[0].is_admin ? 'admin' : 'user';
 };
 const admin = async (req: any, reply: any) => {
   await auth(req, reply);
@@ -122,7 +128,7 @@ async function bootstrapAdmin() {
 
 app.get('/health', async () => ({ ok: true, service: 'android-store-api', serverTime: new Date().toISOString() }));
 
-app.post('/api/auth/register', async (req, reply) => {
+app.post('/api/auth/register', { config: { rateLimit: { max: 5, timeWindow: '1 hour' } } }, async (req, reply) => {
   const body = z.object({ email: z.string().email().max(254), password: z.string().min(10).max(128), displayName: z.string().trim().min(2).max(80) }).parse(req.body);
   const passwordHash = await bcrypt.hash(body.password, 12);
   try {
@@ -176,6 +182,7 @@ app.post('/api/subscriptions/redeem', { preHandler: auth, config: { rateLimit: {
       await securityLog(req.user.id, 'activation_code_rejected', req.ip);
       return reply.code(400).send({ error: 'INVALID_OR_UNAVAILABLE_CODE' });
     }
+    await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [req.user.id]);
     const { rows: active } = await client.query("SELECT id,ends_at FROM subscriptions WHERE user_id=$1 AND status='active' AND ends_at>now() ORDER BY ends_at DESC LIMIT 1 FOR UPDATE", [req.user.id]);
     const startsAt = active[0]?.ends_at ?? new Date();
     const { rows: inserted } = await client.query(
