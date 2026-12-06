@@ -105,7 +105,7 @@ function App() {
       const signed=await call('/api/admin/uploads/sign',{method:'POST',body:JSON.stringify({fileName:apk.name,contentType:'application/vnd.android.package-archive',sizeBytes:apk.size})});
       const uploaded=await fetch(signed.uploadUrl,{method:'PUT',headers:{'Content-Type':'application/vnd.android.package-archive'},body:apk});
       if(!uploaded.ok) throw new Error('فشل رفع الملف إلى التخزين الخاص. تحقق من إعداد CORS والتخزين.');
-      await call(`/api/admin/apps/${newAppId}/versions`,{method:'POST',body:JSON.stringify({versionName,versionCode:Number(versionCode),fileKey:signed.key,fileSizeBytes:apk.size,sha256,published:false})});
+      await call(`/api/admin/apps/${newAppId}/versions`,{method:'POST',body:JSON.stringify({versionName,versionCode:Number(versionCode),fileKey:signed.key,fileSizeBytes:apk.size,sha256,published:true})});
       setNotice('تم رفع APK وإضافة الإصدار كمسودة. انشر التطبيق بعد مراجعته.');setApk(null);setNewAppId('');await load();
     }catch(e:any){setError(e.message)}finally{setBusy(false)}
   }
