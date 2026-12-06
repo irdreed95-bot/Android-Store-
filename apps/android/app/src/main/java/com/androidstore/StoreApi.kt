@@ -10,6 +10,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URI
+import java.net.UnknownHostException
+import java.net.SocketTimeoutException
+import javax.net.ssl.SSLHandshakeException
 
 data class StoreApp(
     val id: String,
@@ -38,29 +42,93 @@ class StoreApi(private val context: Context) {
         prefs.edit().putString("token", value).apply()
     }
 
+    suspend fun testConnection(value: String): String = withContext(Dispatchers.IO) {
+        val candidate = value.trim().trimEnd('/')
+        val parsed = try { URI(candidate) } catch (_: Exception) {
+            throw StoreApiException(0, "رابط الخادم غير صحيح. أدخل العنوان الأساسي كاملاً.")
+        }
+        if (!parsed.scheme.equals("https", ignoreCase = true) || parsed.host.isNullOrBlank() ||
+            parsed.rawUserInfo != null || parsed.rawQuery != null || parsed.rawFragment != null ||
+            (parsed.path.isNotBlank() && parsed.path != "/")) {
+            throw StoreApiException(0, "أدخل رابط HTTPS الأساسي فقط، من دون /api أو /health أو أي مسار إضافي.")
+        }
+        val connection = (URL("$candidate/health").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8_000
+            readTimeout = 8_000
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val json = try { JSONObject(text) } catch (_: Exception) {
+                throw StoreApiException(status, "الخادم ردّ ببيانات غير مفهومة. تأكد أنك أدخلت رابط API الصحيح.")
+            }
+            if (status !in 200..299 || !json.optBoolean("ok") || json.optString("service") != "android-store-api") {
+                throw StoreApiException(status, "لم يتم العثور على Android Store API على هذا العنوان.")
+            }
+            json.optString("serverTime")
+        } catch (e: StoreApiException) {
+            throw e
+        } catch (_: UnknownHostException) {
+            throw StoreApiException(0, "تعذر العثور على الخادم. تحقق من الرابط أو DNS.")
+        } catch (_: SocketTimeoutException) {
+            throw StoreApiException(0, "انتهت مهلة الاتصال بالخادم. حاول لاحقاً.")
+        } catch (_: SSLHandshakeException) {
+            throw StoreApiException(0, "تعذر إنشاء اتصال HTTPS آمن مع الخادم.")
+        } catch (e: Exception) {
+            throw StoreApiException(0, e.message ?: "تعذر الاتصال بالخادم.")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     suspend fun request(path: String, method: String = "GET", body: JSONObject? = null): JSONObject =
         withContext(Dispatchers.IO) {
             if (baseUrl.isBlank()) throw StoreApiException(0, "أدخل رابط الخادم أولاً من الإعدادات.")
-            if (!baseUrl.startsWith("https://")) throw StoreApiException(0, "لأمان حسابك يجب أن يبدأ رابط الخادم بـ HTTPS.")
-            val connection = (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
-                requestMethod = method
-                connectTimeout = 12_000
-                readTimeout = 25_000
-                setRequestProperty("Accept", "application/json")
-                token?.let { setRequestProperty("Authorization", "Bearer $it") }
-                if (body != null) {
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            val parsed = try { URI(baseUrl) } catch (_: Exception) {
+                throw StoreApiException(0, "رابط الخادم المحفوظ غير صحيح. راجعه من الإعدادات.")
+            }
+            if (!parsed.scheme.equals("https", ignoreCase = true) || parsed.host.isNullOrBlank() ||
+                parsed.rawUserInfo != null || parsed.rawQuery != null || parsed.rawFragment != null ||
+                (parsed.path.isNotBlank() && parsed.path != "/")) {
+                throw StoreApiException(0, "رابط API غير صالح. استخدم عنوان HTTPS الأساسي فقط.")
+            }
+            val connection = try {
+                (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
+                    requestMethod = method
+                    connectTimeout = 12_000
+                    readTimeout = 25_000
+                    setRequestProperty("Accept", "application/json")
+                    token?.let { setRequestProperty("Authorization", "Bearer $it") }
+                    if (body != null) {
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    }
                 }
+            } catch (e: Exception) {
+                throw StoreApiException(0, e.message ?: "تعذر إنشاء اتصال بالخادم.")
             }
             try {
                 if (body != null) connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                 val status = connection.responseCode
                 val stream = if (status in 200..299) connection.inputStream else connection.errorStream
                 val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                val json = if (text.isBlank()) JSONObject() else JSONObject(text)
-                if (status !in 200..299) throw StoreApiException(status, json.optString("error", "تعذر تنفيذ الطلب"))
+                val json = try { if (text.isBlank()) JSONObject() else JSONObject(text) }
+                    catch (_: Exception) { throw StoreApiException(status, "ردّ الخادم بصيغة غير صالحة (HTTP $status).") }
+                if (status !in 200..299) throw StoreApiException(status, json.optString("error", "تعذر تنفيذ الطلب (HTTP $status)."))
                 json
+            } catch (e: StoreApiException) {
+                throw e
+            } catch (_: UnknownHostException) {
+                throw StoreApiException(0, "تعذر العثور على الخادم. تحقق من رابط API.")
+            } catch (_: SocketTimeoutException) {
+                throw StoreApiException(0, "انتهت مهلة الاتصال. تحقق من أن الخادم يعمل.")
+            } catch (_: SSLHandshakeException) {
+                throw StoreApiException(0, "فشل اتصال HTTPS الآمن. تحقق من شهادة النطاق.")
+            } catch (e: Exception) {
+                throw StoreApiException(0, e.message ?: "حدث خطأ أثناء الاتصال بالخادم.")
             } finally { connection.disconnect() }
         }
 
