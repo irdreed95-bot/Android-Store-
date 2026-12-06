@@ -28,7 +28,7 @@ if (env.NODE_ENV === 'production' && (!env.STORAGE_ENDPOINT || !env.STORAGE_ACCE
 }
 
 const pool = new Pool({ connectionString: env.DATABASE_URL, max: 15, idleTimeoutMillis: 30_000 });
-const app = Fastify({ logger: true, trustProxy: true, bodyLimit: 1_048_576 });
+const app = Fastify({ logger: true, trustProxy: false, bodyLimit: 1_048_576 });
 await app.register(helmet);
 await app.register(cors, { origin: env.CORS_ORIGIN.split(',').map(v => v.trim()), credentials: true });
 await app.register(rateLimit, { max: 100, timeWindow: '1 minute' });
@@ -139,7 +139,7 @@ app.post('/api/auth/register', async (req, reply) => {
   }
 });
 
-app.post('/api/auth/login', async (req: any, reply) => {
+app.post('/api/auth/login', { config: { rateLimit: { max: 8, timeWindow: '15 minutes' } } }, async (req: any, reply) => {
   const body = z.object({ email: z.string().email(), password: z.string().min(1).max(128) }).parse(req.body);
   const { rows } = await pool.query(
     "SELECT u.id,u.email,u.display_name,u.password_hash,u.status,COALESCE(bool_or(r.name='admin'),false) AS is_admin FROM users u LEFT JOIN user_roles ur ON ur.user_id=u.id LEFT JOIN roles r ON r.id=ur.role_id WHERE u.email=$1 GROUP BY u.id",
@@ -156,7 +156,7 @@ app.post('/api/auth/login', async (req: any, reply) => {
 
 app.get('/api/auth/me', { preHandler: auth }, async (req: any) => {
   const { rows } = await pool.query('SELECT id,email,display_name,status FROM users WHERE id=$1', [req.user.id]);
-  const { rows: subs } = await pool.query("SELECT s.status,s.starts_at,s.ends_at,p.name plan_name FROM subscriptions s JOIN subscription_plans p ON p.id=s.plan_id WHERE s.user_id=$1 ORDER BY s.ends_at DESC LIMIT 1", [req.user.id]);
+  const { rows: subs } = await pool.query("SELECT CASE WHEN s.status='active' AND s.ends_at<=now() THEN 'expired' ELSE s.status END status,s.starts_at,s.ends_at,p.name plan_name FROM subscriptions s JOIN subscription_plans p ON p.id=s.plan_id WHERE s.user_id=$1 ORDER BY s.ends_at DESC LIMIT 1", [req.user.id]);
   return { user: rows[0], subscription: subs[0] ?? null };
 });
 
@@ -165,7 +165,7 @@ app.get('/api/subscriptions/me', { preHandler: auth }, async (req: any) => {
   return { items: rows };
 });
 
-app.post('/api/subscriptions/redeem', { preHandler: auth }, async (req: any, reply) => {
+app.post('/api/subscriptions/redeem', { preHandler: auth, config: { rateLimit: { max: 5, timeWindow: '5 minutes' } } }, async (req: any, reply) => {
   const body = z.object({ code: z.string().trim().min(8).max(64) }).parse(req.body);
   const client: PoolClient = await pool.connect();
   try {
@@ -255,7 +255,7 @@ app.post('/api/admin/plans', { preHandler: admin }, async (req: any, reply) => {
   return reply.code(201).send(rows[0]);
 });
 
-app.post('/api/admin/codes/generate', { preHandler: admin }, async (req: any, reply) => {
+app.post('/api/admin/codes/generate', { preHandler: admin, config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req: any, reply) => {
   const body = z.object({ planId: z.string().uuid(), count: z.number().int().min(1).max(500), label: z.string().max(100).optional(), expiresAt: z.string().datetime().optional() }).parse(req.body);
   const client = await pool.connect();
   const codes: string[] = [];
