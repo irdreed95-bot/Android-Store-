@@ -63,8 +63,11 @@ const tokenFor = (user: AuthUser) => app.jwt.sign(user);
 function awsEncode(value: string) {
   return encodeURIComponent(value).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 }
-function hmac(key: Buffer | string, value: string, encoding?: 'hex') {
-  return createHmac('sha256', key).update(value).digest(encoding);
+function hmac(key: Buffer | string, value: string): Buffer;
+function hmac(key: Buffer | string, value: string, encoding: 'hex'): string;
+function hmac(key: Buffer | string, value: string, encoding?: 'hex'): Buffer | string {
+  const digest = createHmac('sha256', key).update(value);
+  return encoding ? digest.digest(encoding) : digest.digest();
 }
 function signingKey(secret: string, date: string, region: string) {
   const kDate = hmac(`AWS4${secret}`, date) as Buffer;
