@@ -101,3 +101,10 @@ begin
   end loop;
 end $$;
 grant usage on schema android_store to service_role;
+
+-- Support optional custom subscription plans created from the admin API.
+alter table android_store.subscription_plans alter column code
+  set default ('custom-' || substr(replace(gen_random_uuid()::text,'-',''),1,12));
+alter table android_store.subscription_plans drop constraint if exists subscription_plans_code_check;
+alter table android_store.subscription_plans add constraint subscription_plans_code_check
+  check (code ~ '^[a-z0-9][a-z0-9_-]{1,63}$');
