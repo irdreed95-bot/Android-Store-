@@ -336,7 +336,7 @@ private fun StoreHome() {
 private fun PanelCard(content: @Composable () -> Unit) {
     Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(22.dp),
         modifier = Modifier.fillMaxWidth().border(1.dp, Color(0xFF293657), RoundedCornerShape(22.dp))) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { content() }
     }
 }
 
