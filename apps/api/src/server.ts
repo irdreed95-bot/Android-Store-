@@ -305,8 +305,20 @@ app.post('/api/admin/codes/:id/revoke', { preHandler: admin }, async (req: any, 
 });
 
 app.get('/api/admin/apps', { preHandler: admin }, async () => {
-  const { rows } = await pool.query('SELECT a.*,c.name category FROM applications a LEFT JOIN application_categories c ON c.id=a.category_id ORDER BY a.created_at DESC');
+  const { rows } = await pool.query("SELECT a.*,c.name category,(SELECT json_build_object('id',v.id,'version_name',v.version_name,'version_code',v.version_code,'published',v.published,'file_size_bytes',v.file_size_bytes) FROM application_versions v WHERE v.application_id=a.id ORDER BY v.version_code DESC LIMIT 1) latest_version FROM applications a LEFT JOIN application_categories c ON c.id=a.category_id ORDER BY a.created_at DESC");
   return { items: rows };
+});
+app.get('/api/admin/versions', { preHandler: admin }, async () => {
+  const { rows } = await pool.query('SELECT v.*,a.name application_name FROM application_versions v JOIN applications a ON a.id=v.application_id ORDER BY v.created_at DESC LIMIT 300');
+  return { items: rows };
+});
+app.patch('/api/admin/versions/:id', { preHandler: admin }, async (req: any, reply) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const body = z.object({ published: z.boolean() }).parse(req.body);
+  const { rows } = await pool.query('UPDATE application_versions SET published=$2 WHERE id=$1 RETURNING id,application_id,published', [id, body.published]);
+  if (!rows[0]) return reply.code(404).send({ error: 'VERSION_NOT_FOUND' });
+  await audit(req.user.id, 'application.version.publish', 'application_version', id, 'success', { published: body.published });
+  return rows[0];
 });
 app.post('/api/admin/apps', { preHandler: admin }, async (req: any, reply) => {
   const body = z.object({ name: z.string().trim().min(2).max(120), slug: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(140), developer: z.string().min(2).max(120), description: z.string().min(10).max(5000), iconUrl: z.string().url().optional(), categoryId: z.string().uuid().optional(), featured: z.boolean().default(false), published: z.boolean().default(false) }).parse(req.body);
@@ -385,6 +397,14 @@ app.get('/api/admin/subscriptions', { preHandler: admin }, async () => {
   const { rows } = await pool.query('SELECT s.id,s.status,s.starts_at,s.ends_at,u.email,u.display_name,p.name plan_name FROM subscriptions s JOIN users u ON u.id=s.user_id JOIN subscription_plans p ON p.id=s.plan_id ORDER BY s.created_at DESC LIMIT 300');
   return { items: rows };
 });
+app.post('/api/admin/subscriptions/:id/extend', { preHandler: admin }, async (req: any, reply) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const body = z.object({ days: z.number().int().min(1).max(3650) }).parse(req.body);
+  const { rows } = await pool.query("UPDATE subscriptions SET ends_at=GREATEST(ends_at,now())+($2::int * interval '1 day'),status='active',updated_at=now() WHERE id=$1 RETURNING id,user_id,ends_at,status", [id, body.days]);
+  if (!rows[0]) return reply.code(404).send({ error: 'SUBSCRIPTION_NOT_FOUND' });
+  await audit(req.user.id, 'subscription.extend', 'subscription', id, 'success', { days: body.days });
+  return rows[0];
+});
 app.post('/api/admin/subscriptions/:id/revoke', { preHandler: admin }, async (req: any, reply) => {
   const id = z.string().uuid().parse(req.params.id);
   const { rows } = await pool.query("UPDATE subscriptions SET status='revoked',updated_at=now() WHERE id=$1 AND status='active' RETURNING id,user_id", [id]);
@@ -392,6 +412,15 @@ app.post('/api/admin/subscriptions/:id/revoke', { preHandler: admin }, async (re
   await audit(req.user.id, 'subscription.revoke', 'subscription', id);
   return { ok: true };
 });
+app.patch('/api/admin/users/:id/status', { preHandler: admin }, async (req: any, reply) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const body = z.object({ status: z.enum(['active','suspended','banned']) }).parse(req.body);
+  const { rows } = await pool.query('UPDATE users SET status=$2,updated_at=now() WHERE id=$1 RETURNING id,email,status', [id, body.status]);
+  if (!rows[0]) return reply.code(404).send({ error: 'USER_NOT_FOUND' });
+  await audit(req.user.id, 'user.status.update', 'user', id, 'success', { status: body.status });
+  return rows[0];
+});
+
 app.get('/api/admin/audit', { preHandler: admin }, async () => {
   const { rows } = await pool.query('SELECT a.*,u.email actor_email FROM audit_logs a LEFT JOIN users u ON u.id=a.actor_id ORDER BY a.created_at DESC LIMIT 300');
   return { items: rows };
