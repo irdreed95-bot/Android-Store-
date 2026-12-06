@@ -7,6 +7,7 @@ import { Pool, type PoolClient } from 'pg';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { generateActivationCode, hashActivationCode } from './security.js';
 
 const env = z.object({
   NODE_ENV: z.enum(['development','test','production']).default('development'),
@@ -43,11 +44,6 @@ const admin = async (req: any, reply: any) => {
   await auth(req, reply);
   if (reply.sent) return;
   if (req.user.role !== 'admin') return reply.code(403).send({ error: 'ADMIN_REQUIRED' });
-};
-const hashCode = (value: string) => createHash('sha256').update(value.replace(/[^a-z0-9]/gi, '').toUpperCase()).digest('hex');
-const newCode = () => {
-  const raw = randomBytes(12).toString('hex').toUpperCase();
-  return `AST-${raw.match(/.{1,4}/g)!.join('-')}`;
 };
 const audit = async (actorId: string | null, action: string, entityType: string, entityId: string | null, result = 'success', metadata: object = {}) => {
   await pool.query(
@@ -172,7 +168,7 @@ app.post('/api/subscriptions/redeem', { preHandler: auth, config: { rateLimit: {
     await client.query('BEGIN');
     const { rows } = await client.query(
       "SELECT c.id,c.status,c.starts_at,c.expires_at,c.redeemed_by,p.id plan_id,p.duration_days,p.active FROM activation_codes c JOIN subscription_plans p ON p.id=c.plan_id WHERE c.code_hash=$1 FOR UPDATE OF c",
-      [hashCode(body.code)]
+      [hashActivationCode(body.code)]
     );
     const code = rows[0];
     if (!code || code.status !== 'available' || !code.active || (code.starts_at && new Date(code.starts_at) > new Date()) || (code.expires_at && new Date(code.expires_at) <= new Date())) {
@@ -265,15 +261,15 @@ app.post('/api/admin/codes/generate', { preHandler: admin, config: { rateLimit: 
     if (!plans[0]) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'PLAN_NOT_FOUND' }); }
     const { rows: batches } = await client.query('INSERT INTO activation_code_batches(label,created_by) VALUES($1,$2) RETURNING id', [body.label ?? null, req.user.id]);
     for (let i = 0; i < body.count; i++) {
-      let code = newCode();
+      let code = generateActivationCode();
       let attempts = 0;
       while (attempts++ < 5) {
         try {
-          await client.query('INSERT INTO activation_codes(code_hash,plan_id,batch_id,expires_at) VALUES($1,$2,$3,$4)', [hashCode(code), body.planId, batches[0].id, body.expiresAt ?? null]);
+          await client.query('INSERT INTO activation_codes(code_hash,plan_id,batch_id,expires_at) VALUES($1,$2,$3,$4)', [hashActivationCode(code), body.planId, batches[0].id, body.expiresAt ?? null]);
           break;
         } catch (error: any) {
           if (error.code !== '23505' || attempts >= 5) throw error;
-          code = newCode();
+          code = generateActivationCode();
         }
       }
       codes.push(code);
