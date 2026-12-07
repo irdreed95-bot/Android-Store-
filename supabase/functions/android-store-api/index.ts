@@ -289,8 +289,13 @@ async function handle(req: Request) {
         }
       }
       if (!fields.length) return fail("NO_CHANGES");
-      const assignments = fields.map((column,i) => db`${db.unsafe(column)} = ${values[i]}`);
-      const rows = await db`UPDATE android_store.applications SET ${db.join(assignments, db`, `)},updated_at=now() WHERE id=${appAdminMatch[1]} RETURNING *`;
+      // postgres.js does not expose db.join; use positional parameters and
+      // identifiers selected exclusively from the allowlisted map above.
+      const assignments = fields.map((column,i) => column + " = $" + (i+1)).join(", ");
+      const rows = await db.unsafe(
+        `UPDATE android_store.applications SET ${assignments}, updated_at=now() WHERE id=${values.length+1} RETURNING *`,
+        [...values, appAdminMatch[1]]
+      );
       if (!rows[0]) return fail("APP_NOT_FOUND", 404);
       await audit(adminUser.id, "application.update", "application", appAdminMatch[1]);
       return json(rows[0]);
