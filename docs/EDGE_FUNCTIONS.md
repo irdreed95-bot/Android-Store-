@@ -13,6 +13,8 @@ The Android Store API is deployed as a Supabase Edge Function in the existing `A
 
 ## Implemented routes
 
+Public and account routes:
+- `GET /health`
 - `POST /api/auth/register`
 - `POST /api/auth/login`
 - `GET /api/auth/me`
@@ -21,13 +23,33 @@ The Android Store API is deployed as a Supabase Edge Function in the existing `A
 - `GET /api/apps`
 - `GET /api/apps/:slug`
 - `POST /api/downloads/:versionId` (requires a currently active subscription)
+
+Admin routes (all require a valid application JWT and admin role):
 - `GET /api/admin/stats`
-- `GET /api/admin/plans`
-- `POST /api/admin/plans`
+- `GET|POST /api/admin/plans`
+- `GET /api/admin/codes`
 - `POST /api/admin/codes/generate`
+- `POST /api/admin/codes/:id/revoke`
+- `GET /api/admin/apps`
+- `POST /api/admin/apps`
+- `PATCH /api/admin/apps/:id`
+- `GET /api/admin/versions`
+- `PATCH /api/admin/versions/:id`
+- `POST /api/admin/apps/:id/versions`
+- `POST /api/admin/uploads/sign`
+- `GET|POST /api/admin/sources`
+- `PATCH|DELETE /api/admin/sources/:id`
+- `GET /api/admin/users`
+- `PATCH /api/admin/users/:id/status`
+- `GET /api/admin/subscriptions`
+- `POST /api/admin/subscriptions/:id/extend`
+- `POST /api/admin/subscriptions/:id/revoke`
+- `GET /api/admin/audit`
 
-## Important rollout note
+## Rollout and verification
 
-This Edge Function is the first Deno-compatible API deployment. It does not yet implement every management endpoint from the former Fastify API (notably application editing, APK upload signing, source management, user management, subscription administration, and audit listing). Do not point the production Android app or admin dashboard at this function until those endpoints are ported and end-to-end checks pass.
+The API routes from the former Fastify implementation have been ported to the Deno-compatible Edge Function. The admin console and Android client now default to the deployed Edge Function URL. This is not a claim of successful end-to-end use: the live health route, real admin login, APK upload, and subscription-gated download still require runtime checks with a valid admin account and a test APK.
+
+No database schema was moved or recreated by this deployment. The Edge Function continues to use the existing `android_store` schema and private `android-store` bucket. The Fastify source remains in the branch as a reference during review.
 
 The previous Fastify API source remains in `apps/api` as the reference implementation. No database schema was moved or recreated by this deployment.
