@@ -77,45 +77,106 @@ function safeSourceUrl(value: string): URL {
 async function fetchSourceJson(source: any): Promise<{apps:any[], baseUrl:string}> {
   const original = safeSourceUrl(String(source.url || ""));
   const base = new URL(original.toString().endsWith("/") ? original.toString() : original.toString() + "/");
-  const candidate = source.source_type === "fdroid-index" ? new URL("index-v2.json", base) : original;
-  const response = await fetch(candidate, { headers: { "Accept": "application/json" }, signal: AbortSignal.timeout(20000), redirect: "error" });
+
+  const parseFdroidV1 = (data:any) => {
+    const list = Array.isArray(data?.packages) ? data.packages : null;
+    if (!list) throw new Error("FDROID_V1_FORMAT_UNSUPPORTED");
+    const apps = list.map((entry:any) => {
+      const packageName = String(entry.packageName || entry.package_name || "").trim();
+      if (!packageName) return null;
+      const icon = String(entry.icon || entry.iconName || "").trim();
+      const iconUrl = /^https:\/\//i.test(icon) ? icon :
+        icon.includes("/") ? new URL(icon.replace(/^\/+/, ""), base).toString() :
+        icon ? new URL("icons-640/" + encodeURIComponent(icon), base).toString() :
+        new URL("icons-640/" + encodeURIComponent(packageName) + ".png", base).toString();
+      const versions = Array.isArray(entry.packages) ? entry.packages : [];
+      versions.sort((a:any,b:any)=>Number(b.versionCode||0)-Number(a.versionCode||0));
+      const latest = versions[0] || {};
+      return {
+        name: sourceText(entry.name) || packageName,
+        packageName,
+        developer: sourceText(entry.authorName || entry.author || entry.developer) || "Unknown",
+        description: sourceText(entry.description) || sourceText(entry.summary) || ("Open-source Android application: " + packageName),
+        shortDescription: sourceText(entry.summary) || packageName,
+        iconUrl,
+        versionName: latest.versionName || entry.suggestedVersionName || null,
+        versionCode: Number(latest.versionCode || entry.suggestedVersionCode || 0) || null,
+        apkName: latest.apkName || null,
+        apkHash: latest.hash || null,
+        apkSize: Number(latest.size || 0) || null
+      };
+    }).filter(Boolean);
+    return {apps,baseUrl:base.toString()};
+  };
+
+  if (source.source_type === "fdroid-index") {
+    // Prefer the compact v1 JSON index. Large v2 indexes can exceed the
+    // memory/time budget of a single Edge Function invocation.
+    let lastError: any = null;
+    for (const indexName of ["index-v1.json","index-v2.json"]) {
+      try {
+        const candidate = new URL(indexName, base);
+        const response = await fetch(candidate, {
+          headers: { "Accept": "application/json", "Accept-Encoding": "gzip" },
+          signal: AbortSignal.timeout(18000),
+          redirect: "error"
+        });
+        if (!response.ok) throw new Error("SOURCE_HTTP_" + response.status);
+        const length = Number(response.headers.get("content-length") || 0);
+        if (length > 28 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE_" + indexName);
+        const raw = await response.text();
+        if (raw.length > 28 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE_" + indexName);
+        const data = JSON.parse(raw);
+        if (indexName === "index-v1.json") return parseFdroidV1(data);
+        const packages = data?.packages;
+        if (!packages || typeof packages !== "object" || Array.isArray(packages)) throw new Error("FDROID_V2_FORMAT_UNSUPPORTED");
+        const apps = Object.entries(packages).map(([packageName, entry]: [string, any]) => {
+          const metadata = entry?.metadata || entry || {};
+          const versions = entry?.versions && typeof entry.versions === "object" ? Object.values(entry.versions) as any[] : [];
+          versions.sort((a:any,b:any)=>Number(b?.manifest?.versionCode||0)-Number(a?.manifest?.versionCode||0));
+          const manifest = versions[0]?.manifest || {};
+          const icon = metadata.icon;
+          const iconName = typeof icon === "string" ? icon : (icon?.["en-US"] || icon?.en || Object.values(icon || {})[0]);
+          const iconUrl = iconName && /^https:\/\//i.test(String(iconName))
+            ? String(iconName)
+            : iconName ? new URL(String(iconName).replace(/^\/+/, ""), base).toString()
+            : new URL("icons-640/" + encodeURIComponent(packageName) + ".png", base).toString();
+          return {
+            name: sourceText(metadata.name) || packageName,
+            packageName,
+            developer: sourceText(metadata.author_name || metadata.authorName || metadata.author) || "Unknown",
+            description: sourceText(metadata.description) || sourceText(metadata.summary) || ("Open-source Android application: " + packageName),
+            shortDescription: sourceText(metadata.summary) || sourceText(metadata.name) || packageName,
+            iconUrl,
+            versionName: manifest.versionName || null,
+            versionCode: Number(manifest.versionCode || 0) || null,
+            apkName: manifest.apkName || null,
+            apkHash: manifest.hash || null,
+            apkSize: Number(manifest.size || 0) || null
+          };
+        });
+        return {apps,baseUrl:base.toString()};
+      } catch (error:any) {
+        lastError = error;
+        // A too-large v1 index should not trigger an even larger v2 fetch.
+        if (String(error?.message || "").startsWith("SOURCE_TOO_LARGE")) break;
+      }
+    }
+    throw lastError || new Error("FDROID_INDEX_UNAVAILABLE");
+  }
+
+  const response = await fetch(original, { headers: { "Accept": "application/json" }, signal: AbortSignal.timeout(18000), redirect: "error" });
   if (!response.ok) throw new Error("SOURCE_HTTP_" + response.status);
   const length = Number(response.headers.get("content-length") || 0);
-  if (length > 80 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE");
-  const text = await response.text();
-  if (text.length > 80 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE");
+  if (length > 12 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE");
+  const raw = await response.text();
+  if (raw.length > 12 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE");
   let data: any;
-  try { data = JSON.parse(text); } catch { throw new Error("SOURCE_NOT_JSON"); }
-  if (source.source_type === "fdroid-index") {
-    const packages = data?.packages;
-    if (!packages || typeof packages !== "object") throw new Error("FDROID_INDEX_FORMAT_UNSUPPORTED");
-    const apps = Object.entries(packages).map(([packageName, entry]: [string, any]) => {
-      const metadata = entry?.metadata || entry || {};
-      const versions = entry?.versions && typeof entry.versions === "object" ? Object.values(entry.versions) as any[] : [];
-      versions.sort((a,b) => Number(b?.manifest?.versionCode || 0) - Number(a?.manifest?.versionCode || 0));
-      const manifest = versions[0]?.manifest || {};
-      const icon = metadata.icon;
-      const iconName = typeof icon === "string" ? icon : (icon?.["en-US"] || icon?.en || Object.values(icon || {})[0]);
-      const iconUrl = iconName && /^https:\/\//i.test(String(iconName))
-        ? String(iconName)
-        : new URL("icons-640/" + encodeURIComponent(packageName) + ".png", base).toString();
-      return {
-        name: sourceText(metadata.name) || packageName,
-        packageName,
-        developer: sourceText(metadata.author_name || metadata.authorName || metadata.author) || "Unknown",
-        description: sourceText(metadata.description) || sourceText(metadata.summary) || ("Open-source Android application: " + packageName),
-        shortDescription: sourceText(metadata.summary) || sourceText(metadata.name) || packageName,
-        iconUrl,
-        versionName: manifest.versionName || null,
-        versionCode: Number(manifest.versionCode || 0) || null
-      };
-    });
-    return { apps, baseUrl: base.toString() };
-  }
+  try { data = JSON.parse(raw); } catch { throw new Error("SOURCE_NOT_JSON"); }
   const list = Array.isArray(data) ? data :
     [data?.items, data?.apps, data?.packages, data?.results, data?.data].find(Array.isArray);
   if (!Array.isArray(list)) throw new Error("JSON_CATALOG_ARRAY_NOT_FOUND");
-  const apps = list.map((item: any) => ({
+  const apps = list.map((item:any) => ({
     name: sourceText(item?.name || item?.title || item?.app_name),
     packageName: String(item?.packageName || item?.package_name || item?.package || item?.id || "").trim() || null,
     developer: sourceText(item?.developer || item?.author || item?.publisher) || "Unknown",
