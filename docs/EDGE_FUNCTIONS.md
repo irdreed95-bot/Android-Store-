@@ -2,7 +2,7 @@
 
 The Android Store API is deployed as a Supabase Edge Function in the existing `Ai-kom` project.
 
-- Function: `android-store-api`
+- Function: `android-store-api` (ACTIVE, deployed version 4)
 - Base URL: `https://oiqoylfqlmgubgxugvxb.supabase.co/functions/v1/android-store-api`
 - Health check: `GET /health`
 - Runtime: Deno Edge Runtime
@@ -51,5 +51,3 @@ Admin routes (all require a valid application JWT and admin role):
 All 32 routes declared by the former Fastify implementation have been ported to the Deno-compatible Edge Function. The admin console and Android client now default to the deployed Edge Function URL. This is not a claim of successful end-to-end use: the live health route, real admin login, APK upload, and subscription-gated download still require runtime checks with a valid admin account and a test APK.
 
 No database schema was moved or recreated by this deployment. The Edge Function continues to use the existing `android_store` schema and private `android-store` bucket. The Fastify source remains in the branch as a reference during review.
-
-The previous Fastify API source remains in `apps/api` as the reference implementation. No database schema was moved or recreated by this deployment.
