@@ -8,7 +8,7 @@ const secretKeys = JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") || "{}");
 const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || secretKeys.default;
 if (!projectUrl || !dbUrl || !serviceKey) throw new Error("Supabase server configuration missing");
 const db = postgres(dbUrl, { max: 1, prepare: false, idle_timeout: 20 });
-const jwtKey = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(serviceKey + ":android-store-api-v1"));
+const jwtKey = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(serviceKey + ":android-store-api-v1")));
 const encoder = new TextEncoder();
 const corsHeaders = {
   "Access-Control-Allow-Origin": Deno.env.get("CORS_ORIGIN") || "*",
@@ -127,7 +127,7 @@ async function handle(req: Request) {
       const signedPath = signed.signedURL || signed.signedUrl;
       if (!signedPath) return fail("DOWNLOAD_STORAGE_UNAVAILABLE", 503);
       await db`INSERT INTO android_store.downloads(user_id,application_id,version_id,application_version_id,subscription_id,ip) VALUES(${user.id},${rows[0].application_id},${rows[0].id},${rows[0].id},${subs[0].id},${req.headers.get("x-forwarded-for")?.split(",")[0] || null})`;
-      return json({ downloadUrl: new URL(signedPath, projectUrl).toString(), expiresInSeconds: 120, sizeBytes: rows[0].file_size_bytes, sha256: rows[0].sha256 });
+      const downloadUrl = /^https?:\\/\\//i.test(signedPath) ? signedPath : new URL(signedPath.startsWith("/storage/v1/") ? signedPath : "/storage/v1" + (signedPath.startsWith("/") ? signedPath : "/" + signedPath), projectUrl).toString();\n      return json({ downloadUrl, expiresInSeconds: 120, sizeBytes: rows[0].file_size_bytes, sha256: rows[0].sha256 });
     }
 
     const adminUser = await auth(req, true);
