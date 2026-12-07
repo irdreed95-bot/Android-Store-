@@ -57,7 +57,10 @@ async function storage(path: string, init: RequestInit = {}) {
 async function handle(req: Request) {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   const url = new URL(req.url);
-  const path = url.pathname.replace(/^\/functions\/v1\/android-store-api/, "").replace(/\/$/, "") || "/";
+  const marker = "/android-store-api";
+  const markerIndex = url.pathname.indexOf(marker);
+  const routedPath = markerIndex >= 0 ? url.pathname.slice(markerIndex + marker.length) : url.pathname;
+  const path = routedPath.replace(/\/$/, "") || "/";
   const method = req.method;
   if (method === "GET" && path === "/health") return json({ ok: true, service: "android-store-api", serverTime: new Date().toISOString() });
 
