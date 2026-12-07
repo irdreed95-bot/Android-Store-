@@ -93,7 +93,6 @@ private fun StoreHome() {
     val context = LocalContext.current
     val api = remember { StoreApi(context) }
     val scope = rememberCoroutineScope()
-    var baseUrl by remember { mutableStateOf(api.baseUrl) }
     var search by remember { mutableStateOf("") }
     var apps by remember { mutableStateOf<List<StoreApp>>(emptyList()) }
     var selectedApp by remember { mutableStateOf<StoreApp?>(null) }
@@ -178,36 +177,25 @@ private fun StoreHome() {
             if (selectedTab == 2) {
                 item {
                     PanelCard {
-                        Text("رابط خادم المتجر", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        Text("أدخل عنوان API الأساسي فقط، مثل https://api.example.com — لا تضف /api أو /health أو مساراً بعد النطاق.", color = Muted, fontSize = 12.sp)
-                        OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("https://your-api-domain.example") })
+                        Text("اتصال المتجر", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text("الاتصال بخوادم Android Store مُدار تلقائياً. لا حاجة لإدخال عنوان الخادم أو مشاركته.", color = Muted, fontSize = 12.sp)
                         Button(onClick = {
                             scope.launch {
                                 testingConnection = true
                                 try {
-                                    val serverTime = api.testConnection(baseUrl)
-                                    api.saveBaseUrl(baseUrl.trim().trimEnd('/'))
-                                    message = "تم اختبار Android Store API بنجاح. وقت الخادم: " + serverTime
+                                    val serverTime = api.testConnection(api.baseUrl)
+                                    message = "الاتصال بالمتجر يعمل. وقت الخادم: " + serverTime
                                     refreshApps("")
                                 } catch (e: Exception) {
-                                    apps = emptyList()
-                                    message = e.message ?: "فشل الاتصال. لم يتم حفظ الرابط."
+                                    message = e.message ?: "تعذر الاتصال بالمتجر."
                                 } finally {
                                     testingConnection = false
                                 }
                             }
                         }, enabled = !testingConnection, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(13.dp)) {
-                            Text(if (testingConnection) "جارٍ اختبار الخادم…" else "اختبار الاتصال وحفظ الرابط")
+                            Text(if (testingConnection) "جارٍ فحص الاتصال…" else "فحص اتصال المتجر")
                         }
-                        Text("لن يتم حفظ الرابط إلا بعد نجاح فحص /health. إصدار التطبيق: 0.2.1", color = Muted, fontSize = 11.sp)
-                    }
-                }
-                item {
-                    PanelCard {
-                        Text("الحساب", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                        Text(if (token == null) "لم تسجّل الدخول بعد." else "أنت مسجّل الدخول إلى المتجر.", color = Muted, fontSize = 12.sp)
-                        if (token == null) Button(onClick = { showAuth = true }, modifier = Modifier.fillMaxWidth()) { Text("تسجيل الدخول / إنشاء حساب") }
-                        else Button(onClick = { api.saveToken(null); token = null; subscription = null; message = "تم تسجيل الخروج." }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A2639))) { Text("تسجيل الخروج") }
+                        Text("عنوان الاتصال مخفي عن واجهة المستخدم. إصدار التطبيق: 0.2.2", color = Muted, fontSize = 11.sp)
                     }
                 }
             } else if (selectedTab == 1) {
