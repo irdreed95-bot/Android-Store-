@@ -177,8 +177,8 @@ private fun StoreHome() {
                 item {
                     PanelCard {
                         Text("رابط خادم المتجر", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        Text("أدخل عنوان API الأساسي فقط، مثل https://api.example.com — لا تضف /api أو /health أو مساراً بعد النطاق.", color = Muted, fontSize = 12.sp)
-                        OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("https://your-api-domain.example") })
+                        Text("رابط Android Store API الكامل مضبوط تلقائياً. لا تحذف المسار /functions/v1/android-store-api ولا تضف /api أو /health.", color = Muted, fontSize = 12.sp)
+                        OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("https://oiqoylfqlmgubgxugvxb.supabase.co/functions/v1/android-store-api") })
                         Button(onClick = {
                             scope.launch {
                                 testingConnection = true
