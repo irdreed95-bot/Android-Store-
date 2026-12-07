@@ -33,7 +33,7 @@ data class StoreSubscription(val status: String, val plan: String, val endsAt: S
 class StoreApi(private val context: Context) {
     private val prefs = context.getSharedPreferences("android_store", Context.MODE_PRIVATE)
     val token: String? get() = prefs.getString("token", null)
-    val baseUrl: String get() = (prefs.getString("api_base", BuildConfig.API_BASE_URL) ?: "").trim().trimEnd('/')
+    val baseUrl: String get() = (prefs.getString("api_base", null)?.takeIf { it.isNotBlank() } ?: BuildConfig.API_BASE_URL).trim().trimEnd('/')
 
     fun saveBaseUrl(value: String) {
         prefs.edit().putString("api_base", value.trim().trimEnd('/')).apply()
@@ -49,8 +49,8 @@ class StoreApi(private val context: Context) {
         }
         if (!parsed.scheme.equals("https", ignoreCase = true) || parsed.host.isNullOrBlank() ||
             parsed.rawUserInfo != null || parsed.rawQuery != null || parsed.rawFragment != null ||
-            (parsed.path.isNotBlank() && parsed.path != "/")) {
-            throw StoreApiException(0, "أدخل رابط HTTPS الأساسي فقط، من دون /api أو /health أو أي مسار إضافي.")
+            parsed.path.trimEnd('/') != "/functions/v1/android-store-api") {
+            throw StoreApiException(0, "عنوان خدمة المتجر غير صالح.")
         }
         val connection = (URL("$candidate/health").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -92,8 +92,8 @@ class StoreApi(private val context: Context) {
             }
             if (!parsed.scheme.equals("https", ignoreCase = true) || parsed.host.isNullOrBlank() ||
                 parsed.rawUserInfo != null || parsed.rawQuery != null || parsed.rawFragment != null ||
-                (parsed.path.isNotBlank() && parsed.path != "/")) {
-                throw StoreApiException(0, "رابط API غير صالح. استخدم عنوان HTTPS الأساسي فقط.")
+                parsed.path.trimEnd('/') != "/functions/v1/android-store-api") {
+                throw StoreApiException(0, "عنوان خدمة المتجر غير صالح.")
             }
             val connection = try {
                 (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
