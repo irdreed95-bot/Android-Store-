@@ -139,6 +139,17 @@ async function handle(req: Request) {
     }
 
     const adminUser = await auth(req, true);
+    if (method === "GET" && path === "/api/admin/monitor") {
+      const started = Date.now();
+      await db`SELECT 1 AS ok`;
+      const database = { ok: true, latencyMs: Date.now() - started };
+      const [counts, events, auditRows] = await Promise.all([
+        db`SELECT (SELECT count(*) FROM android_store.users) users,(SELECT count(*) FROM android_store.applications WHERE published=true) published_apps,(SELECT count(*) FROM android_store.downloads WHERE downloaded_at > now()-interval '24 hours') downloads_24h,(SELECT count(*) FROM android_store.security_logs WHERE created_at > now()-interval '24 hours' AND event_type='login_failed') failed_logins_24h,(SELECT count(*) FROM android_store.security_logs WHERE created_at > now()-interval '24 hours' AND severity IN ('warning','error','critical')) alerts_24h`,
+        db`SELECT s.id,s.event_type,s.severity,s.created_at,s.ip::text ip,s.details,u.email FROM android_store.security_logs s LEFT JOIN android_store.users u ON u.id=s.user_id ORDER BY s.created_at DESC LIMIT 50`,
+        db`SELECT a.id,a.action,a.entity_type,a.result,a.created_at,u.email actor_email FROM android_store.audit_logs a LEFT JOIN android_store.users u ON u.id=COALESCE(a.actor_id,a.actor_user_id) ORDER BY a.created_at DESC LIMIT 20`
+      ]);
+      return json({ api: { ok: true, version: 5 }, database, metrics: counts[0], securityEvents: events, recentAdminActions: auditRows, checkedAt: new Date().toISOString() });
+    }
     if (method === "GET" && path === "/api/admin/stats") {
       const rows = await db`SELECT (SELECT count(*) FROM android_store.users) users,(SELECT count(*) FROM android_store.subscriptions WHERE status='active' AND starts_at<=now() AND ends_at>now()) active_subscriptions,(SELECT count(*) FROM android_store.applications) applications,(SELECT count(*) FROM android_store.downloads) downloads,(SELECT count(*) FROM android_store.activation_codes WHERE status='available') available_codes,(SELECT count(*) FROM android_store.sources WHERE enabled=true) active_sources`;
       return json(rows[0]);
@@ -252,6 +263,22 @@ async function handle(req: Request) {
       return json(rows[0], 201);
     }
 
+    if (method === "POST" && path === "/api/admin/icons/sign") {
+      const b = await bodyOf(req);
+      const allowed = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" } as Record<string,string>;
+      if (typeof b.contentType !== "string" || !allowed[b.contentType] || !Number.isInteger(b.sizeBytes) || b.sizeBytes < 1 || b.sizeBytes > 5*1024*1024) return fail("ICON_VALIDATION_ERROR");
+      try {
+        await storage("/storage/v1/bucket", { method: "POST", body: JSON.stringify({ id: "android-store-icons", name: "android-store-icons", public: true, file_size_limit: 5242880, allowed_mime_types: Object.keys(allowed) }) }).catch(() => ({}));
+        const key = "icons/" + crypto.randomUUID() + "." + allowed[b.contentType];
+        const signed = await storage("/storage/v1/object/upload/sign/android-store-icons/" + key.split("/").map(encodeURIComponent).join("/"), { method: "POST", body: JSON.stringify({ upsert: false }) });
+        const signedPath = signed.signedURL || signed.signedUrl || signed.url;
+        if (!signedPath) throw new Error("SIGNED_UPLOAD_URL_MISSING");
+        const uploadUrl = /^https?:\\/\\//i.test(signedPath) ? signedPath : new URL(signedPath.startsWith("/storage/v1/") ? signedPath : "/storage/v1" + (signedPath.startsWith("/") ? signedPath : "/" + signedPath), projectUrl).toString();
+        const publicUrl = new URL("/storage/v1/object/public/android-store-icons/" + key.split("/").map(encodeURIComponent).join("/"), projectUrl).toString();
+        return json({ key, uploadUrl, publicUrl, expiresInSeconds: 300, requiredHeaders: { "Content-Type": b.contentType } });
+      } catch (e) { console.error("icon upload signing failed", e); return fail("ICON_STORAGE_UNAVAILABLE", 503); }
+    }
+
     if (method === "POST" && path === "/api/admin/uploads/sign") {
       const b = await bodyOf(req);
       if (typeof b.fileName !== "string" || !b.fileName.length || b.fileName.length > 180 ||
@@ -335,6 +362,29 @@ async function handle(req: Request) {
       if (!rows[0]) return fail("ACTIVE_SUBSCRIPTION_NOT_FOUND", 404);
       await audit(adminUser.id, "subscription.revoke", "subscription", subMatch[1]);
       return json({ ok: true });
+    }
+    const userCredentialsMatch = path.match(/^\\/api\\/admin\\/users\\/([^/]+)\\/credentials$/);
+    if (method === "PATCH" && userCredentialsMatch && uuid(userCredentialsMatch[1])) {
+      const b = await bodyOf(req);
+      const email = b.email === undefined ? undefined : String(b.email).trim().toLowerCase();
+      const password = b.password;
+      if (email !== undefined && !/^\\S+@\\S+\\.\\S+$/.test(email)) return fail("INVALID_EMAIL");
+      if (password !== undefined && (typeof password !== "string" || password.length < 10 || password.length > 128)) return fail("PASSWORD_POLICY");
+      if (email === undefined && password === undefined) return fail("NO_CHANGES");
+      const rows = await db.begin(async tx => {
+        const current = await tx`SELECT id,email FROM android_store.users WHERE id=${userCredentialsMatch[1]} FOR UPDATE`;
+        if (!current[0]) return [];
+        if (email !== undefined) {
+          const duplicate = await tx`SELECT id FROM android_store.users WHERE email=${email} AND id<>${userCredentialsMatch[1]} LIMIT 1`;
+          if (duplicate[0]) throw new Error("EMAIL_EXISTS");
+        }
+        const hash = password === undefined ? null : await bcrypt.hash(password, 12);
+        return await tx`UPDATE android_store.users SET email=COALESCE(${email ?? null},email),password_hash=COALESCE(${hash},password_hash),updated_at=now() WHERE id=${userCredentialsMatch[1]} RETURNING id,email,status`;
+      });
+      if (!rows[0]) return fail("USER_NOT_FOUND", 404);
+      await audit(adminUser.id, "user.credentials.update", "user", userCredentialsMatch[1], { emailChanged: email !== undefined, passwordReset: password !== undefined });
+      await securityLog(adminUser.id, "admin_user_credentials_updated", req, { targetUserId: userCredentialsMatch[1], emailChanged: email !== undefined, passwordReset: password !== undefined });
+      return json({ user: rows[0], emailChanged: email !== undefined, passwordReset: password !== undefined });
     }
     const userStatusMatch = path.match(/^\/api\/admin\/users\/([^/]+)\/status$/);
     if (method === "PATCH" && userStatusMatch && uuid(userStatusMatch[1])) {
