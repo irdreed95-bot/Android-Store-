@@ -132,8 +132,11 @@ class StoreApi(private val context: Context) {
             } finally { connection.disconnect() }
         }
 
-    suspend fun apps(search: String = ""): List<StoreApp> {
-        val suffix = if (search.isBlank()) "" else "?search=" + Uri.encode(search)
+    suspend fun apps(search: String = "", category: String = ""): List<StoreApp> {
+        val params = mutableListOf<String>()
+        if (search.isNotBlank()) params += "search=" + Uri.encode(search)
+        if (category.isNotBlank()) params += "category=" + Uri.encode(category)
+        val suffix = if (params.isEmpty()) "" else "?" + params.joinToString("&")
         val items = request("/api/apps$suffix").optJSONArray("items") ?: JSONArray()
         return (0 until items.length()).mapNotNull { index ->
             val item = items.optJSONObject(index) ?: return@mapNotNull null
