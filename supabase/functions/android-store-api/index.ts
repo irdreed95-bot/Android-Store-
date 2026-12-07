@@ -81,9 +81,9 @@ async function fetchSourceJson(source: any): Promise<{apps:any[], baseUrl:string
   const response = await fetch(candidate, { headers: { "Accept": "application/json" }, signal: AbortSignal.timeout(20000), redirect: "error" });
   if (!response.ok) throw new Error("SOURCE_HTTP_" + response.status);
   const length = Number(response.headers.get("content-length") || 0);
-  if (length > 20 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE");
+  if (length > 80 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE");
   const text = await response.text();
-  if (text.length > 20 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE");
+  if (text.length > 80 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE");
   let data: any;
   try { data = JSON.parse(text); } catch { throw new Error("SOURCE_NOT_JSON"); }
   if (source.source_type === "fdroid-index") {
@@ -440,24 +440,20 @@ async function handle(req: Request) {
         const checkedAt = new Date().toISOString();
         try {
           const fetched = await fetchSourceJson(source);
-          let imported = 0, skipped = 0;
-          for (const app of fetched.apps) {
-            if (!app.name || app.name.length > 120) { skipped++; continue; }
-            const packageName = app.packageName && app.packageName.length <= 255 ? app.packageName : null;
-            const slug = sourceSlug(app.name, packageName);
-            const iconUrl = typeof app.iconUrl === "string" && /^https:\/\//i.test(app.iconUrl) ? app.iconUrl.slice(0,2048) : null;
-            const description = String(app.description || app.shortDescription || "Imported application").slice(0,5000);
-            const shortDescription = String(app.shortDescription || description).slice(0,500);
-            const rows = await db.unsafe(
-              "INSERT INTO android_store.applications (slug,name,package_name,developer,short_description,description,icon_url,source_id,status,published,featured) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'published',true,false) ON CONFLICT DO NOTHING RETURNING id",
-              [slug,app.name.slice(0,120),packageName,String(app.developer || "Unknown").slice(0,120),shortDescription,description,iconUrl,source.id]
-            );
-            if (rows.length) imported++; else skipped++;
-          }
+          const rowsToInsert = fetched.apps.filter((app:any)=>app.name && app.name.length<=120).map((app:any)=>{
+            const packageName=app.packageName && app.packageName.length<=255 ? app.packageName : null;
+            const description=String(app.description || app.shortDescription || "Imported application").slice(0,5000);
+            return { slug:sourceSlug(app.name,packageName), name:app.name.slice(0,120), package_name:packageName, developer:String(app.developer || "Unknown").slice(0,120), short_description:String(app.shortDescription || description).slice(0,500), description, icon_url:typeof app.iconUrl==="string" && /^https:\/\//i.test(app.iconUrl) ? app.iconUrl.slice(0,2048) : null, source_id:source.id };
+          });
+          const inserted = rowsToInsert.length ? await db.unsafe(
+            "INSERT INTO android_store.applications (slug,name,package_name,developer,short_description,description,icon_url,source_id,status,published,featured) SELECT x.slug,x.name,x.package_name,x.developer,x.short_description,x.description,x.icon_url,x.source_id,'published',true,false FROM jsonb_to_recordset($1::jsonb) AS x(slug text,name text,package_name text,developer text,short_description text,description text,icon_url text,source_id uuid) ON CONFLICT DO NOTHING RETURNING id",
+            [JSON.stringify(rowsToInsert)]
+          ) : [];
+          const imported=inserted.length, skipped=fetched.apps.length-imported;
           const result = { ok:true, imported, skipped, total:fetched.apps.length, checkedAt };
           await db.unsafe(
-            "UPDATE android_store.sources SET last_checked_at=$1,last_synced_at=$1,metadata=COALESCE(metadata,'{}'::jsonb) || $2::jsonb WHERE id=$3",
-            [checkedAt,JSON.stringify({last_sync_result:result}),source.id]
+            "UPDATE android_store.sources SET last_checked_at=$1,last_synced_at=$1,metadata=jsonb_set(CASE WHEN jsonb_typeof(metadata)='object' THEN metadata ELSE '{}'::jsonb END,'{last_sync_result}',$2::jsonb,true) WHERE id=$3",
+            [checkedAt,JSON.stringify(result),source.id]
           );
           await audit(adminUser.id,"source.sync","source",source.id,{ imported, skipped, total:fetched.apps.length });
           results.push({ sourceId:source.id, sourceName:source.name, ...result });
@@ -465,8 +461,8 @@ async function handle(req: Request) {
           const reason = String(error?.message || "SOURCE_SYNC_FAILED").slice(0,180);
           const result = { ok:false, imported:0, skipped:0, error:reason, checkedAt };
           await db.unsafe(
-            "UPDATE android_store.sources SET last_checked_at=$1,metadata=COALESCE(metadata,'{}'::jsonb) || $2::jsonb WHERE id=$3",
-            [checkedAt,JSON.stringify({last_sync_result:result}),source.id]
+            "UPDATE android_store.sources SET last_checked_at=$1,metadata=jsonb_set(CASE WHEN jsonb_typeof(metadata)='object' THEN metadata ELSE '{}'::jsonb END,'{last_sync_result}',$2::jsonb,true) WHERE id=$3",
+            [checkedAt,JSON.stringify(result),source.id]
           );
           results.push({ sourceId:source.id, sourceName:source.name, ...result });
         }
