@@ -284,9 +284,31 @@ private fun StoreHome() {
                         }
                     }
                 }
+                if (apps.any { it.featured }) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("اختيارات المحررين", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                                Text("مختارة لك", color = Gold, fontSize = 10.sp)
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(11.dp), contentPadding = PaddingValues(end = 1.dp)) {
+                                items(apps.filter { it.featured }.take(8), key = { "featured-" + it.id }) { app ->
+                                    Column(Modifier.width(132.dp).clip(RoundedCornerShape(20.dp))
+                                        .background(Panel).border(1.dp, Line, RoundedCornerShape(20.dp))
+                                        .clickable { selectedApp = app }.padding(12.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                        AppMark(app.name, Modifier.size(76.dp), app.iconUrl)
+                                        Text(app.name, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(app.developer, color = Muted, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("التطبيقات المتاحة", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Text("كل التطبيقات والألعاب", fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
                         Text(apps.size.toString() + " تطبيق", color = Muted, fontSize = 11.sp)
                     }
                 }
