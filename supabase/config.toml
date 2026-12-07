@@ -1,0 +1,2 @@
+[functions.android-store-api]
+verify_jwt = false
