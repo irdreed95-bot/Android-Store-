@@ -127,7 +127,8 @@ async function handle(req: Request) {
       const signedPath = signed.signedURL || signed.signedUrl;
       if (!signedPath) return fail("DOWNLOAD_STORAGE_UNAVAILABLE", 503);
       await db`INSERT INTO android_store.downloads(user_id,application_id,version_id,application_version_id,subscription_id,ip) VALUES(${user.id},${rows[0].application_id},${rows[0].id},${rows[0].id},${subs[0].id},${req.headers.get("x-forwarded-for")?.split(",")[0] || null})`;
-      const downloadUrl = /^https?:\\/\\//i.test(signedPath) ? signedPath : new URL(signedPath.startsWith("/storage/v1/") ? signedPath : "/storage/v1" + (signedPath.startsWith("/") ? signedPath : "/" + signedPath), projectUrl).toString();\n      return json({ downloadUrl, expiresInSeconds: 120, sizeBytes: rows[0].file_size_bytes, sha256: rows[0].sha256 });
+      const downloadUrl = /^https?:\/\//i.test(signedPath) ? signedPath : new URL(signedPath.startsWith("/storage/v1/") ? signedPath : "/storage/v1" + (signedPath.startsWith("/") ? signedPath : "/" + signedPath), projectUrl).toString();
+      return json({ downloadUrl, expiresInSeconds: 120, sizeBytes: rows[0].file_size_bytes, sha256: rows[0].sha256 });
     }
 
     const adminUser = await auth(req, true);
