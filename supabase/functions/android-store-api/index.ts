@@ -81,17 +81,21 @@ async function fetchSourceJson(source: any): Promise<{apps:any[], baseUrl:string
   const parseFdroidV1 = (data:any) => {
     const list = Array.isArray(data?.packages) ? data.packages : null;
     if (!list) throw new Error("FDROID_V1_FORMAT_UNSUPPORTED");
-    const apps = list.map((entry:any) => {
+    // v1 contains one row per APK version, not one row per app.
+    // Keep only the newest row for each packageName.
+    const newest = new Map<string,any>();
+    for (const entry of list) {
       const packageName = String(entry.packageName || entry.package_name || "").trim();
-      if (!packageName) return null;
+      if (!packageName) continue;
+      const previous = newest.get(packageName);
+      if (!previous || Number(entry.versionCode || 0) > Number(previous.versionCode || 0)) newest.set(packageName,entry);
+    }
+    const apps = Array.from(newest.entries()).map(([packageName,entry]:[string,any]) => {
       const icon = String(entry.icon || entry.iconName || "").trim();
       const iconUrl = /^https:\/\//i.test(icon) ? icon :
         icon.includes("/") ? new URL(icon.replace(/^\/+/, ""), base).toString() :
         icon ? new URL("icons-640/" + encodeURIComponent(icon), base).toString() :
         new URL("icons-640/" + encodeURIComponent(packageName) + ".png", base).toString();
-      const versions = Array.isArray(entry.packages) ? entry.packages : [];
-      versions.sort((a:any,b:any)=>Number(b.versionCode||0)-Number(a.versionCode||0));
-      const latest = versions[0] || {};
       return {
         name: sourceText(entry.name) || packageName,
         packageName,
@@ -99,13 +103,13 @@ async function fetchSourceJson(source: any): Promise<{apps:any[], baseUrl:string
         description: sourceText(entry.description) || sourceText(entry.summary) || ("Open-source Android application: " + packageName),
         shortDescription: sourceText(entry.summary) || packageName,
         iconUrl,
-        versionName: latest.versionName || entry.suggestedVersionName || null,
-        versionCode: Number(latest.versionCode || entry.suggestedVersionCode || 0) || null,
-        apkName: latest.apkName || null,
-        apkHash: latest.hash || null,
-        apkSize: Number(latest.size || 0) || null
+        versionName: entry.versionName || null,
+        versionCode: Number(entry.versionCode || 0) || null,
+        apkName: entry.apkName || null,
+        apkHash: entry.hash || null,
+        apkSize: Number(entry.size || 0) || null
       };
-    }).filter(Boolean);
+    });
     return {apps,baseUrl:base.toString()};
   };
 
