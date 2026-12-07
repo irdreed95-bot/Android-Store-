@@ -287,13 +287,6 @@ private fun StoreHome() {
                         Text(apps.size.toString() + " تطبيق", color = Muted, fontSize = 11.sp)
                     }
                 }
-                }
-                item {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("التطبيقات المتاحة", fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                        Text(apps.size.toString() + " تطبيق", color = Muted, fontSize = 11.sp)
-                    }
-                }
                 if (loading && apps.isEmpty()) item { Text("جارٍ تحميل التطبيقات…", color = Muted) }
                 if (!loading && apps.isEmpty()) item {
                     PanelCard {
