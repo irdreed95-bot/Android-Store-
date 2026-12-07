@@ -278,15 +278,22 @@ async function handle(req: Request) {
     if (method === "POST" && downloadMatch) {
       const subs = await db`SELECT id FROM android_store.subscriptions WHERE user_id=${user.id} AND status='active' AND starts_at<=now() AND ends_at>now() ORDER BY ends_at DESC LIMIT 1`;
       if (!subs[0]) return fail("ACTIVE_SUBSCRIPTION_REQUIRED", 402);
-      const rows = await db`SELECT v.id,v.file_key,v.file_size_bytes,v.sha256,a.id application_id FROM android_store.application_versions v JOIN android_store.applications a ON a.id=v.application_id WHERE v.id=${downloadMatch[1]} AND v.published=true AND a.published=true`;
+      const rows = await db`SELECT v.id,v.file_key,v.file_size_bytes,v.sha256,v.external_download_url,a.id application_id FROM android_store.application_versions v JOIN android_store.applications a ON a.id=v.application_id WHERE v.id=${downloadMatch[1]} AND v.published=true AND a.published=true`;
       if (!rows[0]) return fail("VERSION_NOT_FOUND", 404);
-      const key = String(rows[0].file_key).split("/").map(encodeURIComponent).join("/");
-      const signed = await storage(`/storage/v1/object/sign/android-store/${key}`, { method: "POST", body: JSON.stringify({ expiresIn: 120 }) });
-      const signedPath = signed.signedURL || signed.signedUrl;
-      if (!signedPath) return fail("DOWNLOAD_STORAGE_UNAVAILABLE", 503);
+      let downloadUrl:string;
+      if(rows[0].external_download_url) {
+        const external=new URL(rows[0].external_download_url);
+        if(external.protocol!=="https:") return fail("EXTERNAL_DOWNLOAD_BLOCKED",503);
+        downloadUrl=external.toString();
+      } else {
+        const key=String(rows[0].file_key).split("/").map(encodeURIComponent).join("/");
+        const signed=await storage(`/storage/v1/object/sign/android-store/${key}`,{method:"POST",body:JSON.stringify({expiresIn:120})});
+        const signedPath=signed.signedURL||signed.signedUrl;
+        if(!signedPath) return fail("DOWNLOAD_STORAGE_UNAVAILABLE",503);
+        downloadUrl=/^https?:\/\//i.test(signedPath)?signedPath:new URL(signedPath.startsWith("/storage/v1/")?signedPath:"/storage/v1"+(signedPath.startsWith("/")?signedPath:"/"+signedPath),projectUrl).toString();
+      }
       await db`INSERT INTO android_store.downloads(user_id,application_id,version_id,application_version_id,subscription_id,ip) VALUES(${user.id},${rows[0].application_id},${rows[0].id},${rows[0].id},${subs[0].id},${req.headers.get("x-forwarded-for")?.split(",")[0] || null})`;
-      const downloadUrl = /^https?:\/\//i.test(signedPath) ? signedPath : new URL(signedPath.startsWith("/storage/v1/") ? signedPath : "/storage/v1" + (signedPath.startsWith("/") ? signedPath : "/" + signedPath), projectUrl).toString();
-      return json({ downloadUrl, expiresInSeconds: 120, sizeBytes: rows[0].file_size_bytes, sha256: rows[0].sha256 });
+      return json({downloadUrl,expiresInSeconds:rows[0].external_download_url?null:120,sizeBytes:rows[0].file_size_bytes,sha256:rows[0].sha256});
     }
 
     const adminUser = await auth(req, true);
@@ -508,7 +515,22 @@ async function handle(req: Request) {
           const rowsToInsert = fetched.apps.filter((app:any)=>app.name && app.name.length<=120).map((app:any)=>{
             const packageName=app.packageName && app.packageName.length<=255 ? app.packageName : null;
             const description=String(app.description || app.shortDescription || "Imported application").slice(0,5000);
-            return { slug:sourceSlug(app.name,packageName), name:app.name.slice(0,120), package_name:packageName, developer:String(app.developer || "Unknown").slice(0,120), short_description:String(app.shortDescription || description).slice(0,500), description, icon_url:typeof app.iconUrl==="string" && /^https:\/\//i.test(app.iconUrl) ? app.iconUrl.slice(0,2048) : null, source_id:source.id };
+            const iconValue=(value:any):string|null=>{
+              if(typeof value==="string") return value;
+              if(value && typeof value==="object") for(const key of ["en-US","en","en-GB",...Object.keys(value)]) { const found=iconValue(value[key]); if(found) return found; }
+              return null;
+            };
+            const icon=iconValue(app.iconUrl);
+            let iconUrl:string|null=null;
+            if(icon && /^https:\/\//i.test(icon)) iconUrl=icon;
+            else if(packageName && source.source_type==="fdroid-index") iconUrl=new URL("icons-640/"+encodeURIComponent(packageName)+".png",fetched.baseUrl).toString();
+            else if(icon) { try { iconUrl=new URL(icon.replace(/^\/+/, ""),fetched.baseUrl).toString(); } catch {} }
+            let externalDownloadUrl:string|null=null;
+            if(app.apkName && /^[a-f0-9]{64}$/i.test(String(app.apkHash||"")) && Number(app.apkSize)>0) {
+              const candidate=new URL(String(app.apkName),fetched.baseUrl), base=new URL(fetched.baseUrl);
+              if(candidate.protocol==="https:" && candidate.origin===base.origin) externalDownloadUrl=candidate.toString();
+            }
+            return {slug:sourceSlug(app.name,packageName),name:app.name.slice(0,120),package_name:packageName,developer:String(app.developer||"Unknown").slice(0,120),short_description:String(app.shortDescription||description).slice(0,500),description,icon_url:iconUrl,source_id:source.id,version_name:String(app.versionName||"1.0").slice(0,40),version_code:Number(app.versionCode||0),apk_hash:String(app.apkHash||"").toLowerCase(),apk_size:Number(app.apkSize||0),external_download_url:externalDownloadUrl};
           });
           let imported = 0;
           // Insert in bounded batches using ordinary parameterized VALUES. This
@@ -527,6 +549,14 @@ async function handle(req: Request) {
               " ON CONFLICT (package_name) DO UPDATE SET name=EXCLUDED.name,developer=EXCLUDED.developer,short_description=EXCLUDED.short_description,description=EXCLUDED.description,icon_url=COALESCE(EXCLUDED.icon_url,android_store.applications.icon_url),source_id=EXCLUDED.source_id,status='published',published=true";
             const result = await db.unsafe(sql, params);
             imported += result.count ?? result.length ?? 0;
+          }
+          for (const app of rowsToInsert) {
+            if (!app.package_name || !app.external_download_url || !app.version_code || !/^[a-f0-9]{64}$/.test(app.apk_hash) || !app.apk_size) continue;
+            const found = await db`SELECT id FROM android_store.applications WHERE package_name=${app.package_name} LIMIT 1`;
+            if (!found[0]) continue;
+            await db`INSERT INTO android_store.application_versions(application_id,version_name,version_code,storage_bucket,storage_path,file_key,sha256,file_size_bytes,release_notes,is_current,published,external_download_url)
+              VALUES(${found[0].id},${app.version_name},${app.version_code},NULL,NULL,NULL,${app.apk_hash},${app.apk_size},'Imported from signed repository index',true,true,${app.external_download_url})
+              ON CONFLICT (application_id,version_code) DO UPDATE SET version_name=EXCLUDED.version_name,sha256=EXCLUDED.sha256,file_size_bytes=EXCLUDED.file_size_bytes,external_download_url=EXCLUDED.external_download_url,published=true,is_current=true`;
           }
           const skipped=Math.max(0,fetched.apps.length-imported);
           const result = { ok:true, imported, skipped, total:fetched.apps.length, checkedAt };
