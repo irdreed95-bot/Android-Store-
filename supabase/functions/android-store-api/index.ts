@@ -31,6 +31,10 @@ async function auth(req: Request, admin = false) {
   if (admin && !rows[0].is_admin) throw new Response(JSON.stringify({ error: "ADMIN_REQUIRED" }), { status: 403, headers: corsHeaders });
   return { id: rows[0].id as string, role: rows[0].is_admin ? "admin" : "user" };
 }
+async function securityLog(userId: string | null, event: string, req: Request, metadata = {}) {
+  const ip = req.headers.get("cf-connecting-ip") || req.headers.get("x-forwarded-for")?.split(",")[0] || null;
+  await db`INSERT INTO android_store.security_logs(user_id,event,event_type,ip,metadata,details) VALUES(${userId},${event},${event},${ip},${db.json(metadata)},${db.json(metadata)})`.catch(() => {});
+}
 async function audit(actor: string | null, action: string, entity: string, id: string | null, metadata = {}) {
   await db`INSERT INTO android_store.audit_logs(actor_id,actor_user_id,action,entity_type,entity_id,result,metadata,details) VALUES(${actor},${actor},${action},${entity},${id},'success',${db.json(metadata)},${db.json(metadata)})`.catch(() => {});
 }
@@ -71,7 +75,7 @@ async function handle(req: Request) {
     if (typeof b.email !== "string" || typeof b.password !== "string") return fail("VALIDATION_ERROR");
     const rows = await db`SELECT u.id,u.email,u.display_name,u.password_hash,u.status,COALESCE(bool_or(r.name='admin'),false) is_admin FROM android_store.users u LEFT JOIN android_store.user_roles ur ON ur.user_id=u.id LEFT JOIN android_store.roles r ON r.id=ur.role_id WHERE u.email=${b.email.toLowerCase()} GROUP BY u.id`;
     const u = rows[0];
-    if (!u || u.status !== "active" || !(await bcrypt.compare(b.password, u.password_hash))) return fail("INVALID_CREDENTIALS", 401);
+    if (!u || u.status !== "active" || !(await bcrypt.compare(b.password, u.password_hash))) { await securityLog(u?.id ?? null, "login_failed", req, { email: b.email }); return fail("INVALID_CREDENTIALS", 401); }
     const role = u.is_admin ? "admin" : "user";
     return json({ user: { id: u.id, email: u.email, displayName: u.display_name, role }, token: await tokenFor(u.id, role) });
   }
