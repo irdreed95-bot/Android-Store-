@@ -445,11 +445,25 @@ async function handle(req: Request) {
             const description=String(app.description || app.shortDescription || "Imported application").slice(0,5000);
             return { slug:sourceSlug(app.name,packageName), name:app.name.slice(0,120), package_name:packageName, developer:String(app.developer || "Unknown").slice(0,120), short_description:String(app.shortDescription || description).slice(0,500), description, icon_url:typeof app.iconUrl==="string" && /^https:\/\//i.test(app.iconUrl) ? app.iconUrl.slice(0,2048) : null, source_id:source.id };
           });
-          const inserted = rowsToInsert.length ? await db.unsafe(
-            "INSERT INTO android_store.applications (slug,name,package_name,developer,short_description,description,icon_url,source_id,status,published,featured) SELECT x.slug,x.name,x.package_name,x.developer,x.short_description,x.description,x.icon_url,x.source_id,'published',true,false FROM jsonb_to_recordset($1::jsonb) AS x(slug text,name text,package_name text,developer text,short_description text,description text,icon_url text,source_id uuid) ON CONFLICT DO NOTHING RETURNING id",
-            [JSON.stringify(rowsToInsert)]
-          ) : [];
-          const imported=inserted.length, skipped=fetched.apps.length-imported;
+          let imported = 0;
+          // Insert in bounded batches using ordinary parameterized VALUES. This
+          // avoids jsonb_to_recordset failures and refreshes metadata for apps
+          // already imported from an earlier sync.
+          for (let offset = 0; offset < rowsToInsert.length; offset += 40) {
+            const batch = rowsToInsert.slice(offset, offset + 40);
+            const params: any[] = [];
+            const tuples = batch.map((row:any) => {
+              const start = params.length;
+              params.push(row.slug,row.name,row.package_name,row.developer,row.short_description,row.description,row.icon_url,row.source_id);
+              return `(${Array.from({length:8},(_,i)=>"$"+(start+i+1)).join(",")},'published',true,false)`;
+            });
+            const sql = "INSERT INTO android_store.applications (slug,name,package_name,developer,short_description,description,icon_url,source_id,status,published,featured) VALUES " +
+              tuples.join(",") +
+              " ON CONFLICT (package_name) DO UPDATE SET name=EXCLUDED.name,developer=EXCLUDED.developer,short_description=EXCLUDED.short_description,description=EXCLUDED.description,icon_url=COALESCE(EXCLUDED.icon_url,android_store.applications.icon_url),source_id=EXCLUDED.source_id,status='published',published=true";
+            const result = await db.unsafe(sql, params);
+            imported += result.count ?? result.length ?? 0;
+          }
+          const skipped=Math.max(0,fetched.apps.length-imported);
           const result = { ok:true, imported, skipped, total:fetched.apps.length, checkedAt };
           await db.unsafe(
             "UPDATE android_store.sources SET last_checked_at=$1,last_synced_at=$1,metadata=jsonb_set(CASE WHEN jsonb_typeof(metadata)='object' THEN metadata ELSE '{}'::jsonb END,'{last_sync_result}',$2::jsonb,true) WHERE id=$3",
