@@ -374,25 +374,66 @@ private fun PanelCard(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun AppMark(name: String, modifier: Modifier = Modifier) {
-    Box(modifier.clip(RoundedCornerShape(19.dp)).background(Brush.linearGradient(listOf(Electric, Cyan))), contentAlignment = Alignment.Center) {
-        Text(name.take(1).uppercase(), color = Ink, fontSize = 30.sp, fontWeight = FontWeight.Black)
+private fun StoreHero(app: StoreApp?, onExplore: () -> Unit, onOpen: (StoreApp) -> Unit) {
+    Box(
+        Modifier.fillMaxWidth().height(226.dp).clip(RoundedCornerShape(28.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF31275F), Color(0xFF1C294A), Color(0xFF103744))))
+            .clickable(enabled = app != null) { app?.let(onOpen) }
+            .padding(20.dp)
+    ) {
+        Box(Modifier.size(190.dp).align(Alignment.TopEnd).clip(CircleShape)
+            .background(Brush.radialGradient(listOf(Color(0x557DCEEA), Color.Transparent))))
+        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth(0.72f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("ANDROID STORE  /  EDITOR'S PICK", color = Cyan, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.4.sp)
+            Text(if (app != null) app.name else "اكتشف عالم تطبيقاتك", color = Color.White, fontSize = 26.sp, lineHeight = 31.sp, fontWeight = FontWeight.ExtraBold)
+            Text(if (app != null) app.description else "تطبيقات وألعاب مختارة في مكان واحد", color = Color(0xFFD7DDF0), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                Surface(color = Electric, shape = RoundedCornerShape(30.dp), modifier = Modifier.clickable(onClick = onExplore)) {
+                    Text("استكشف MOD", color = Ink, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp))
+                }
+                Text("مختارات المتجر", color = Color(0xFFCAD3E8), fontSize = 10.sp)
+            }
+        }
+        if (app != null) {
+            AppMark(app.name, Modifier.size(94.dp).align(Alignment.TopEnd), app.iconUrl)
+            Surface(color = Color(0x33202038), shape = RoundedCornerShape(20.dp), modifier = Modifier.align(Alignment.TopStart)) {
+                Text("مميز", color = Gold, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppMark(name: String, modifier: Modifier = Modifier, iconUrl: String? = null) {
+    Box(modifier.clip(RoundedCornerShape(21.dp)).background(Brush.linearGradient(listOf(Electric, Cyan))), contentAlignment = Alignment.Center) {
+        if (!iconUrl.isNullOrBlank()) {
+            AsyncImage(model = iconUrl, contentDescription = name, contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(21.dp)))
+        } else {
+            Text(name.take(1).uppercase(), color = Ink, fontSize = 30.sp, fontWeight = FontWeight.Black)
+        }
     }
 }
 
 @Composable
 private fun AppRow(app: StoreApp, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(19.dp)).background(Panel)
-        .border(1.dp, Color(0xFF263250), RoundedCornerShape(19.dp)).clickable(onClick = onClick).padding(13.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        AppMark(app.name, Modifier.size(58.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(app.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            Text(app.developer, color = Cyan, fontSize = 10.sp)
-            Text(app.description, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text((app.versionName ?: "متوفر") + " • " + formatSize(app.sizeBytes), color = Muted, fontSize = 10.sp)
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(23.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF151F35), Color(0xFF101728))))
+            .border(1.dp, Line, RoundedCornerShape(23.dp)).clickable(onClick = onClick).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)
+    ) {
+        AppMark(app.name, Modifier.size(66.dp), app.iconUrl)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(app.name, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (app.featured) Text("مختار", color = Gold, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            }
+            Text(app.developer, color = Cyan, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(app.description, color = Muted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 16.sp)
+            Text((app.versionName ?: "قريباً") + "  •  " + formatSize(app.sizeBytes), color = Color(0xFF73819F), fontSize = 10.sp)
         }
-        Text("‹", color = Electric, fontSize = 27.sp)
+        Text("›", color = Electric, fontSize = 29.sp, fontWeight = FontWeight.Light)
     }
 }
 
