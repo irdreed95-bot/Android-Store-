@@ -389,9 +389,12 @@ private fun StoreHome() {
 
 @Composable
 private fun PanelCard(content: @Composable () -> Unit) {
-    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(22.dp),
-        modifier = Modifier.fillMaxWidth().border(1.dp, Color(0xFF293657), RoundedCornerShape(22.dp))) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { content() }
+    Box(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF172139), Color(0xFF101728), Color(0xFF111629))))
+            .border(1.dp, Line, RoundedCornerShape(24.dp))
+    ) {
+        Column(Modifier.padding(19.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
     }
 }
 
