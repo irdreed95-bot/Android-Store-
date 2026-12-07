@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 
-const DEFAULT_API = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+const DEFAULT_API = (import.meta.env.VITE_API_URL || 'https://oiqoylfqlmgubgxugvxb.supabase.co/functions/v1/android-store-api').replace(/\/$/, '');
 type Tab = 'overview'|'apps'|'codes'|'sources'|'subscriptions'|'users'|'audit';
 type AnyRow = Record<string, any>;
 
