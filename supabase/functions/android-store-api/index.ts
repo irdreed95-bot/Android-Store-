@@ -223,8 +223,8 @@ async function handle(req: Request) {
         }
       }
       if (!fields.length) return fail("NO_CHANGES");
-      const sets = fields.map((column,i) => `${column}=${values[i]}`);
-      const rows = await db`UPDATE android_store.applications SET ${db.unsafe(sets.join(","))},updated_at=now() WHERE id=${appAdminMatch[1]} RETURNING *`;
+      const assignments = fields.map((column,i) => db`${db.unsafe(column)} = ${values[i]}`);
+      const rows = await db`UPDATE android_store.applications SET ${db.join(assignments, db`, `)},updated_at=now() WHERE id=${appAdminMatch[1]} RETURNING *`;
       if (!rows[0]) return fail("APP_NOT_FOUND", 404);
       await audit(adminUser.id, "application.update", "application", appAdminMatch[1]);
       return json(rows[0]);
@@ -308,7 +308,7 @@ async function handle(req: Request) {
     if (method === "GET" && path === "/api/admin/users") {
       const search = url.searchParams.get("search");
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || 100)));
-      const rows = await db`SELECT id,email,display_name,status,created_at FROM android_store.users WHERE (${search}::text IS NULL OR email::text ILIKE ` + "'%' || " + "${search} || '%' OR display_name ILIKE '%' || ${search} || '%') ORDER BY created_at DESC LIMIT ${limit}`;
+      const rows = await db`SELECT id,email,display_name,status,created_at FROM android_store.users WHERE (${search}::text IS NULL OR email::text ILIKE '%' || ${search} || '%' OR display_name ILIKE '%' || ${search} || '%') ORDER BY created_at DESC LIMIT ${limit}`;
       return json({ items: rows });
     }
     if (method === "GET" && path === "/api/admin/subscriptions") {
