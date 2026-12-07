@@ -49,8 +49,8 @@ class StoreApi(private val context: Context) {
         }
         if (!parsed.scheme.equals("https", ignoreCase = true) || parsed.host.isNullOrBlank() ||
             parsed.rawUserInfo != null || parsed.rawQuery != null || parsed.rawFragment != null ||
-            (parsed.path.isNotBlank() && parsed.path != "/")) {
-            throw StoreApiException(0, "أدخل رابط HTTPS الأساسي فقط، من دون /api أو /health أو أي مسار إضافي.")
+            (parsed.path.isNotBlank() && parsed.path != "/" && parsed.path != "/functions/v1/android-store-api")) {
+            throw StoreApiException(0, "أدخل رابط HTTPS الخاص بـ Android Store API فقط، من دون /api أو /health.")
         }
         val connection = (URL("$candidate/health").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -93,7 +93,7 @@ class StoreApi(private val context: Context) {
             if (!parsed.scheme.equals("https", ignoreCase = true) || parsed.host.isNullOrBlank() ||
                 parsed.rawUserInfo != null || parsed.rawQuery != null || parsed.rawFragment != null ||
                 (parsed.path.isNotBlank() && parsed.path != "/")) {
-                throw StoreApiException(0, "رابط API غير صالح. استخدم عنوان HTTPS الأساسي فقط.")
+                throw StoreApiException(0, "رابط API غير صالح. استخدم رابط Android Store API الكامل.")
             }
             val connection = try {
                 (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
