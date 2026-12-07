@@ -101,14 +101,12 @@ private fun StoreHome() {
     val context = LocalContext.current
     val api = remember { StoreApi(context) }
     val scope = rememberCoroutineScope()
-    var baseUrl by remember { mutableStateOf(api.baseUrl) }
     var search by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("") }
     var apps by remember { mutableStateOf<List<StoreApp>>(emptyList()) }
     var selectedApp by remember { mutableStateOf<StoreApp?>(null) }
     var selectedTab by remember { mutableStateOf(0) }
     var loading by remember { mutableStateOf(false) }
-    var testingConnection by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var token by remember { mutableStateOf(api.token) }
     var subscription by remember { mutableStateOf<StoreSubscription?>(null) }
@@ -188,36 +186,31 @@ private fun StoreHome() {
             if (selectedTab == 2) {
                 item {
                     PanelCard {
-                        Text("رابط خادم المتجر", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        Text("رابط Android Store API الكامل مضبوط تلقائياً. لا تحذف المسار /functions/v1/android-store-api ولا تضف /api أو /health.", color = Muted, fontSize = 12.sp)
-                        OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("https://oiqoylfqlmgubgxugvxb.supabase.co/functions/v1/android-store-api") })
-                        Button(onClick = {
-                            scope.launch {
-                                testingConnection = true
-                                try {
-                                    val serverTime = api.testConnection(baseUrl)
-                                    api.saveBaseUrl(baseUrl.trim().trimEnd('/'))
-                                    message = "تم اختبار Android Store API بنجاح. وقت الخادم: " + serverTime
-                                    refreshApps("")
-                                } catch (e: Exception) {
-                                    apps = emptyList()
-                                    message = e.message ?: "فشل الاتصال. لم يتم حفظ الرابط."
-                                } finally {
-                                    testingConnection = false
-                                }
+                        Text("تجربة المتجر", fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("كل ما تحتاجه لاكتشاف التطبيقات والألعاب وإدارة مكتبتك من مكان واحد.", color = Muted, fontSize = 12.sp, lineHeight = 19.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Box(Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(Brush.linearGradient(listOf(Electric, Cyan))), contentAlignment = Alignment.Center) {
+                                Text("AS", color = Ink, fontWeight = FontWeight.Black)
                             }
-                        }, enabled = !testingConnection, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(13.dp)) {
-                            Text(if (testingConnection) "جارٍ اختبار الخادم…" else "اختبار الاتصال وحفظ الرابط")
+                            Column {
+                                Text("ANDROID STORE", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, letterSpacing = 1.sp)
+                                Text("الإصدار 0.2.2 • نسخة تجريبية", color = Muted, fontSize = 10.sp)
+                            }
                         }
-                        Text("لن يتم حفظ الرابط إلا بعد نجاح فحص /health. إصدار التطبيق: 0.2.1", color = Muted, fontSize = 11.sp)
+                    }
+                }
+                item {
+                    PanelCard {
+                        Text("تنزيلات آمنة", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Text("روابط التنزيل محمية وتُصدر عند الطلب. يتطلب تنزيل التطبيقات اشتراكاً فعالاً، بينما يبقى التصفح متاحاً للجميع.", color = Muted, fontSize = 12.sp, lineHeight = 19.sp)
                     }
                 }
                 item {
                     PanelCard {
                         Text("الحساب", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                        Text(if (token == null) "لم تسجّل الدخول بعد." else "أنت مسجّل الدخول إلى المتجر.", color = Muted, fontSize = 12.sp)
-                        if (token == null) Button(onClick = { showAuth = true }, modifier = Modifier.fillMaxWidth()) { Text("تسجيل الدخول / إنشاء حساب") }
-                        else Button(onClick = { api.saveToken(null); token = null; subscription = null; message = "تم تسجيل الخروج." }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A2639))) { Text("تسجيل الخروج") }
+                        Text(if (token == null) "سجّل الدخول لمزامنة اشتراكك والوصول إلى التنزيلات." else "أنت مسجّل الدخول إلى حساب المتجر.", color = Muted, fontSize = 12.sp)
+                        if (token == null) Button(onClick = { showAuth = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("تسجيل الدخول / إنشاء حساب") }
+                        else Button(onClick = { api.saveToken(null); token = null; subscription = null; message = "تم تسجيل الخروج." }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A2639)), shape = RoundedCornerShape(14.dp)) { Text("تسجيل الخروج") }
                     }
                 }
             } else if (selectedTab == 1) {
