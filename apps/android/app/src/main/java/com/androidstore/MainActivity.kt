@@ -18,6 +18,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items as lazyItems
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
@@ -63,11 +69,13 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val Ink = Color(0xFF080B16)
-private val Panel = Color(0xFF11172A)
-private val Muted = Color(0xFF8993AE)
-private val Electric = Color(0xFF9A8CFF)
-private val Cyan = Color(0xFF65D8E8)
+private val Ink = Color(0xFF070A12)
+private val Panel = Color(0xFF11182A)
+private val Muted = Color(0xFF9AA6BF)
+private val Electric = Color(0xFF9B8BFF)
+private val Cyan = Color(0xFF75E0E8)
+private val Gold = Color(0xFFFFD58A)
+private val Line = Color(0xFF263450)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -145,27 +153,28 @@ private fun StoreHome() {
     Scaffold(
         containerColor = Ink,
         bottomBar = {
-            NavigationBar(modifier = Modifier.navigationBarsPadding(), containerColor = Color(0xFF0D1222), tonalElevation = 0.dp) {
+            NavigationBar(modifier = Modifier.navigationBarsPadding().height(76.dp), containerColor = Color(0xFF0B1020), tonalElevation = 0.dp) {
                 listOf("اكتشف" to "⌂", "حسابي" to "◉", "الإعدادات" to "⚙").forEachIndexed { index, item ->
                     NavigationBarItem(selected = selectedTab == index, onClick = { selectedTab = index; selectedApp = null },
-                        icon = { Text(item.second, fontSize = 21.sp) }, label = { Text(item.first, fontSize = 11.sp) })
+                        colors = androidx.compose.material3.NavigationBarItemDefaults.colors(selectedIconColor = Electric, indicatorColor = Color(0xFF282447), unselectedIconColor = Muted, selectedTextColor = Color.White, unselectedTextColor = Muted),
+                        icon = { Text(item.second, fontSize = 22.sp, fontWeight = FontWeight.Bold) }, label = { Text(item.first, fontSize = 10.sp, fontWeight = if (selectedTab == index) FontWeight.Bold else FontWeight.Medium) })
                 }
             }
         }
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 26.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 30.dp),
+            verticalArrangement = Arrangement.spacedBy(15.dp)
         ) {
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column {
                         Text("ANDROID STORE", color = Cyan, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp)
-                        Text(when { selectedApp != null -> "تفاصيل التطبيق"; selectedTab == 1 -> "حسابك واشتراكك"; selectedTab == 2 -> "إعدادات المتجر"; else -> "اكتشف تطبيقاتك القادمة" },
-                            fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(when { selectedApp != null -> "التفاصيل"; selectedTab == 1 -> "مكتبتك واشتراكك"; selectedTab == 2 -> "التفضيلات"; else -> "اكتشف الأفضل لك" },
+                            fontSize = 25.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.5).sp)
                     }
-                    Box(Modifier.size(46.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Electric, Cyan))), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(46.dp).clip(RoundedCornerShape(16.dp)).background(Brush.linearGradient(listOf(Electric, Cyan))), contentAlignment = Alignment.Center) {
                         Text("AS", color = Ink, fontWeight = FontWeight.Black, fontSize = 13.sp)
                     }
                 }
@@ -239,8 +248,10 @@ private fun StoreHome() {
                 item {
                     val app = selectedApp!!
                     PanelCard {
-                        AppMark(app.name, Modifier.size(82.dp))
-                        Text(app.name, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
+                        Box(Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(22.dp)).background(Brush.linearGradient(listOf(Color(0xFF322A69), Color(0xFF132E42), Color(0xFF10182B)))), contentAlignment = Alignment.Center) {
+                            AppMark(app.name, Modifier.size(104.dp), app.iconUrl)
+                        }
+                        Text(app.name, fontSize = 25.sp, fontWeight = FontWeight.ExtraBold)
                         Text(app.developer, color = Cyan, fontSize = 12.sp)
                         Text(app.description, color = Muted, fontSize = 13.sp)
                         Text("الإصدار: " + (app.versionName ?: "غير متوفر"), color = Muted, fontSize = 12.sp)
@@ -253,15 +264,7 @@ private fun StoreHome() {
                 }
             } else {
                 item {
-                    Box(Modifier.fillMaxWidth().height(184.dp).clip(RoundedCornerShape(27.dp)).background(Brush.linearGradient(listOf(Color(0xFF30266D), Color(0xFF18213E), Color(0xFF103343)))).padding(22.dp)) {
-                        Column(Modifier.align(Alignment.BottomStart)) {
-                            Text("متجرك. اشتراكك. تطبيقاتك.", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(8.dp))
-                            Text("اكتشف تطبيقات مميزة\nفي مكان واحد", color = Color.White, fontSize = 25.sp, lineHeight = 31.sp, fontWeight = FontWeight.ExtraBold)
-                            Spacer(Modifier.height(8.dp))
-                            Text("تصفح بحرية • نزّل باشتراك فعّال", color = Color(0xFFD1D7F1), fontSize = 11.sp)
-                        }
-                    }
+                    StoreHero(apps.firstOrNull { it.featured } ?: apps.firstOrNull(), onExplore = { selectedCategory = "mod-apps" }, onOpen = { selectedApp = it })
                 }
                 item {
                     OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
