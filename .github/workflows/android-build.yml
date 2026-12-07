@@ -6,6 +6,11 @@ on:
     paths:
       - 'apps/android/**'
       - '.github/workflows/android-build.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/android/**'
+      - '.github/workflows/android-build.yml'
 jobs:
   build:
     runs-on: ubuntu-latest
