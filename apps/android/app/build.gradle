@@ -1,6 +1,8 @@
 plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android'; id 'org.jetbrains.kotlin.plugin.compose' }
 
-def storeApiUrl = project.findProperty('ANDROID_STORE_API_URL') ?: ''
+// The Store API endpoint is public configuration, not a secret. Keep the
+// default embedded so a fresh APK connects without manual setup.
+def storeApiUrl = project.findProperty('ANDROID_STORE_API_URL') ?: 'https://oiqoylfqlmgubgxugvxb.supabase.co/functions/v1/android-store-api'
 
 android {
     namespace 'com.androidstore'
@@ -10,8 +12,8 @@ android {
         applicationId 'com.androidstore'
         minSdk 26
         targetSdk 35
-        versionCode 3
-        versionName '0.2.1'
+        versionCode 4
+        versionName '0.2.2'
         buildConfigField 'String', 'API_BASE_URL', '"' + storeApiUrl + '"'
     }
 }
