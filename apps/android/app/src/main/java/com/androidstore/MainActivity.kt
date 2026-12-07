@@ -381,7 +381,7 @@ private fun AppRow(app: StoreApp, onClick: () -> Unit) {
             Text(app.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             Text(app.developer, color = Cyan, fontSize = 10.sp)
             Text(app.description, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text((app.versionName ?: "متوفر") + " • " + formatSize(app.sizeBytes), color = Muted, fontSize = 10.sp)
+            Text((app.versionName ?: "ملف APK غير مضاف") + " • " + formatSize(app.sizeBytes), color = if (app.versionName == null) Muted else Cyan, fontSize = 10.sp)
         }
         Text("‹", color = Electric, fontSize = 27.sp)
     }
