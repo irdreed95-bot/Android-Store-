@@ -92,7 +92,7 @@ function App() {
   }
   async function generateCodes(e:React.FormEvent){
     e.preventDefault();setBusy(true);setError('');setCodes([]);
-    try{const data=await call('/api/admin/codes/generate',{method:'POST',body:JSON.stringify({planId,count:Number(codeCount),label:batchLabel||undefined})});setCodes(data.codes||[]);setNotice(`تم إنشاء ${data.count} كود. انسخها الآن؛ لن يمكن عرضها مرة ثانية.`);await load();}
+    try{const data=await call('/api/admin/codes/generate',{method:'POST',body:JSON.stringify({planId:Number(planId),count:Number(codeCount),label:batchLabel||undefined})});setCodes(data.codes||[]);setNotice(`تم إنشاء ${data.count} كود. انسخها الآن؛ لن يمكن عرضها مرة ثانية.`);await load();}
     catch(e:any){setError(e.message)}finally{setBusy(false)}
   }
   async function addSource(e:React.FormEvent){
