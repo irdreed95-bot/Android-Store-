@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 
-const DEFAULT_API = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+const DEFAULT_API = (import.meta.env.VITE_API_URL || 'https://oiqoylfqlmgubgxugvxb.supabase.co/functions/v1/android-store-api').replace(/\/$/, '');
 type Tab = 'overview'|'apps'|'codes'|'sources'|'subscriptions'|'users'|'audit';
 type AnyRow = Record<string, any>;
 
@@ -78,7 +78,7 @@ function App() {
       const root=apiUrl.trim().replace(/\/+$/,'');
       let parsed:URL;
       try { parsed=new URL(root); } catch { throw new Error('أدخل رابط API صحيحاً قبل تسجيل الدخول.'); }
-      if(parsed.protocol!=='https:' || !parsed.hostname || (parsed.pathname!=='' && parsed.pathname!=='/')) throw new Error('أدخل رابط HTTPS الأساسي فقط، من دون /api أو /health.');
+      if(parsed.protocol!=='https:' || !parsed.hostname || (parsed.pathname!=='' && parsed.pathname!=='/' && parsed.pathname!=='/functions/v1/android-store-api')) throw new Error('أدخل رابط HTTPS الخاص بـ Android Store API فقط، من دون /api أو /health.');
       const healthResponse=await fetch(root+'/health',{headers:{'Accept':'application/json'}});
       const health=await healthResponse.json().catch(()=>null);
       if(!healthResponse.ok || health?.ok!==true || health?.service!=='android-store-api') throw new Error('هذا الرابط لا يشير إلى Android Store API يعمل. افحص عنوان الخادم أولاً.');
@@ -130,7 +130,7 @@ function App() {
   async function copyCodes(){await navigator.clipboard.writeText(codes.join('\n'));setNotice('تم نسخ الأكواد.');}
   const filtered=useMemo(()=>items.filter(x=>JSON.stringify(x).toLowerCase().includes(search.toLowerCase())),[items,search]);
 
-  if(!token) return <div className="login-wrap"><div className="login-card"><div className="brand-mark">AS</div><span className="eyebrow">ANDROID STORE / CONTROL</span><h1>مرحباً بعودتك</h1><p>سجّل الدخول بحساب المدير للوصول إلى مركز إدارة المتجر.</p><form onSubmit={login}><label>رابط API الأساسي<input type="url" required value={apiUrl} onChange={e=>setApiUrl(e.target.value)} placeholder="https://your-api-domain.example"/></label><small>استخدم عنوان HTTPS الأساسي فقط، من دون /api أو /health.</small><label>البريد الإلكتروني<input type="email" required value={email} onChange={e=>setEmail(e.target.value)} placeholder="admin@example.com"/></label><label>كلمة المرور<input type="password" required value={password} onChange={e=>setPassword(e.target.value)} placeholder="••••••••••••"/></label>{loginError&&<div className="alert error">{loginError}</div>}<button className="primary full" disabled={loginBusy}>{loginBusy?'جارٍ التحقق…':'تسجيل الدخول'}</button></form><small>الاتصال: {apiUrl || 'لم يتم ضبط API بعد'}</small></div></div>;
+  if(!token) return <div className="login-wrap"><div className="login-card"><div className="brand-mark">AS</div><span className="eyebrow">ANDROID STORE / CONTROL</span><h1>مرحباً بعودتك</h1><p>سجّل الدخول بحساب المدير للوصول إلى مركز إدارة المتجر.</p><form onSubmit={login}><label>رابط API الأساسي<input type="url" required value={apiUrl} onChange={e=>setApiUrl(e.target.value)} placeholder="https://oiqoylfqlmgubgxugvxb.supabase.co/functions/v1/android-store-api"/></label><small>الرابط الافتراضي مضبوط على Supabase Edge API. لا تضف /api أو /health.</small><label>البريد الإلكتروني<input type="email" required value={email} onChange={e=>setEmail(e.target.value)} placeholder="admin@example.com"/></label><label>كلمة المرور<input type="password" required value={password} onChange={e=>setPassword(e.target.value)} placeholder="••••••••••••"/></label>{loginError&&<div className="alert error">{loginError}</div>}<button className="primary full" disabled={loginBusy}>{loginBusy?'جارٍ التحقق…':'تسجيل الدخول'}</button></form><small>الاتصال: {apiUrl || 'لم يتم ضبط API بعد'}</small></div></div>;
 
   const nav:[Tab,string,string][]=[['overview','◫','نظرة عامة'],['apps','▦','التطبيقات'],['codes','⌁','أكواد الاشتراك'],['sources','⇄','السورسات'],['subscriptions','♧','الاشتراكات'],['users','♙','المستخدمون'],['audit','◷','سجل العمليات']];
   return <div className="shell" dir="rtl">
