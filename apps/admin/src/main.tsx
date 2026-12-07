@@ -173,17 +173,21 @@ function App() {
     }catch(e:any){setError(e.message)}finally{setBusy(false)}
   }
   async function syncSource(sourceId?:string){
-    const key=sourceId||'all';setSyncingSource(key);setError('');setNotice('');
-    try{
-      const endpoint=sourceId?`/api/admin/sources/${sourceId}/sync`:'/api/admin/sources/sync';
-      const data=await call(endpoint,{method:'POST',body:'{}'});
-      const results=data.results||[];
-      const imported=results.reduce((n: number,r:AnyRow)=>n+Number(r.imported||0),0);
-      const failed=results.filter((r:AnyRow)=>!r.ok);
-      setNotice(`انتهت المزامنة: أُضيف ${imported} تطبيق من ${results.length} سورس.`);
-      if(failed.length) setError(failed.map((r:AnyRow)=>`${r.sourceName}: ${r.error}`).join(' • '));
-      await load();
-    }catch(e:any){setError(e.message)}finally{setSyncingSource('')}
+    const targets=sourceId?items.filter((s:AnyRow)=>s.id===sourceId):items.filter((s:AnyRow)=>s.enabled);
+    if(!targets.length){setError('لا توجد سورسات مفعّلة للمزامنة.');return;}
+    setSyncingSource(sourceId||'all');setError('');setNotice('بدأت المزامنة سورساً بعد سورس لتجنب انتهاء مهلة الخادم…');
+    const results:AnyRow[]=[];
+    for(const source of targets){
+      try{
+        const data=await call(`/api/admin/sources/${source.id}/sync`,{method:'POST',body:'{}'});
+        results.push(...(data.results||[]));
+      }catch(e:any){results.push({sourceName:source.name,ok:false,imported:0,error:e.message||'SYNC_FAILED'});}
+    }
+    const imported=results.reduce((n: number,r:AnyRow)=>n+Number(r.imported||0),0);
+    const failed=results.filter((r:AnyRow)=>!r.ok);
+    setNotice(`انتهت المزامنة: أُضيف ${imported} تطبيق من ${results.length} سورس.`);
+    if(failed.length)setError(failed.map((r:AnyRow)=>`${r.sourceName}: ${r.error}`).join(' • '));
+    setSyncingSource('');await load();
   }
   async function toggleSource(source:AnyRow){
     try{await call(`/api/admin/sources/${source.id}`,{method:'PATCH',body:JSON.stringify({enabled:!source.enabled})});await load();}
