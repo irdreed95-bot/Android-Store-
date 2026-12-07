@@ -79,7 +79,10 @@ function App() {
       const root=apiUrl.trim().replace(/\/+$/,'');
       let parsed:URL;
       try { parsed=new URL(root); } catch { throw new Error('أدخل رابط API صحيحاً قبل تسجيل الدخول.'); }
-      if(parsed.protocol!=='https:' || !parsed.hostname || (parsed.pathname!=='' && parsed.pathname!=='/')) throw new Error('أدخل رابط HTTPS الأساسي فقط، من دون /api أو /health.');
+      const apiPath=parsed.pathname.replace(/\/+$/,'');
+      const isSupabaseFunction=apiPath==='/functions/v1/android-store-api';
+      const isOriginRoot=apiPath==='' || apiPath==='/';
+      if(parsed.protocol!=='https:' || !parsed.hostname || (!isSupabaseFunction && !isOriginRoot) || parsed.search || parsed.hash) throw new Error('أدخل رابط HTTPS الخاص بـ Android Store API كما هو، من دون /api أو /health.');
       const healthResponse=await fetch(root+'/health',{headers:{'Accept':'application/json'}});
       const health=await healthResponse.json().catch(()=>null);
       if(!healthResponse.ok || health?.ok!==true || health?.service!=='android-store-api') throw new Error('هذا الرابط لا يشير إلى Android Store API يعمل. افحص عنوان الخادم أولاً.');
