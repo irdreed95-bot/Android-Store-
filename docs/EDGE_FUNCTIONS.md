@@ -48,7 +48,7 @@ Admin routes (all require a valid application JWT and admin role):
 
 ## Rollout and verification
 
-The API routes from the former Fastify implementation have been ported to the Deno-compatible Edge Function. The admin console and Android client now default to the deployed Edge Function URL. This is not a claim of successful end-to-end use: the live health route, real admin login, APK upload, and subscription-gated download still require runtime checks with a valid admin account and a test APK.
+All 32 routes declared by the former Fastify implementation have been ported to the Deno-compatible Edge Function. The admin console and Android client now default to the deployed Edge Function URL. This is not a claim of successful end-to-end use: the live health route, real admin login, APK upload, and subscription-gated download still require runtime checks with a valid admin account and a test APK.
 
 No database schema was moved or recreated by this deployment. The Edge Function continues to use the existing `android_store` schema and private `android-store` bucket. The Fastify source remains in the branch as a reference during review.
 
