@@ -410,6 +410,7 @@ Deno.serve(async (req: Request) => {
     const message = String(error?.message || "");
     if (message.includes("INVALID_OR_UNAVAILABLE_CODE")) return fail("INVALID_OR_UNAVAILABLE_CODE");
     if (message.includes("PLAN_NOT_FOUND")) return fail("PLAN_NOT_FOUND", 404);
+    if (message.includes("EMAIL_EXISTS")) return fail("EMAIL_EXISTS", 409);
     if (error?.code === "23505") return fail("DUPLICATE_RESOURCE", 409);
     return fail("INTERNAL_ERROR", 500);
   }
