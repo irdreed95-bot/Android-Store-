@@ -157,16 +157,19 @@ function App() {
   async function addApp(e:React.FormEvent){
     e.preventDefault();setBusy(true);setError('');
     try{
-      const a=await call('/api/admin/apps',{method:'POST',body:JSON.stringify({name:appName,slug:appSlug,developer,description,published:false,featured:false})});
+      // Upload and validate the icon before creating the application row.
+      // This avoids leaving an incomplete app if the icon step fails.
+      let iconUrl:string|undefined;
       if(iconFile){
         if(iconFile.size>5*1024*1024)throw new Error('حجم الأيقونة يجب ألا يتجاوز 5MB');
         if(!['image/png','image/jpeg','image/webp'].includes(iconFile.type))throw new Error('اختر PNG أو JPG أو WEBP');
         const signed=await call('/api/admin/icons/sign',{method:'POST',body:JSON.stringify({contentType:iconFile.type,sizeBytes:iconFile.size})});
         const uploaded=await fetch(signed.uploadUrl,{method:'PUT',headers:{'Content-Type':iconFile.type},body:iconFile});
-        if(!uploaded.ok)throw new Error('فشل رفع الأيقونة');
-        await call('/api/admin/apps/'+a.id,{method:'PATCH',body:JSON.stringify({iconUrl:signed.publicUrl})});
+        if(!uploaded.ok)throw new Error('فشل رفع الأيقونة إلى التخزين');
+        iconUrl=signed.publicUrl;
       }
-      setNewAppId(a.id);setNotice('تم إنشاء صفحة التطبيق. أضف ملف APK وإصداره أدناه.');setAppName('');setAppSlug('');setDeveloper('');setDescription('');setIconFile(null);await load();
+      const a=await call('/api/admin/apps',{method:'POST',body:JSON.stringify({name:appName,slug:appSlug,developer,description,iconUrl,published:false,featured:false})});
+      setNewAppId(a.id);setNotice('تم إنشاء صفحة التطبيق وحفظ الأيقونة. أضف ملف APK وإصداره أدناه.');setAppName('');setAppSlug('');setDeveloper('');setDescription('');setIconFile(null);await load();
     }catch(e:any){setError(e.message)}finally{setBusy(false)}
   }
   async function uploadVersion(e:React.FormEvent){
