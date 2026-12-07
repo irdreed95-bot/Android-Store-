@@ -91,10 +91,9 @@ async function fetchSourceJson(source: any): Promise<{apps:any[], baseUrl:string
       if (!previous || Number(entry.versionCode || 0) > Number(previous.versionCode || 0)) newest.set(packageName,entry);
     }
     const apps = Array.from(newest.entries()).map(([packageName,entry]:[string,any]) => {
-      const icon = String(entry.icon || entry.iconName || "").trim();
+      const iconRaw = entry.icon || entry.iconName;
+      const icon = typeof iconRaw === "string" ? iconRaw.trim() : "";
       const iconUrl = /^https:\/\//i.test(icon) ? icon :
-        icon.includes("/") ? new URL(icon.replace(/^\/+/, ""), base).toString() :
-        icon ? new URL("icons-640/" + encodeURIComponent(icon), base).toString() :
         new URL("icons-640/" + encodeURIComponent(packageName) + ".png", base).toString();
       return {
         name: sourceText(entry.name) || packageName,
