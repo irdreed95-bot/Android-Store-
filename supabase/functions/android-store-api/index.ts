@@ -64,6 +64,13 @@ async function handle(req: Request) {
   const method = req.method;
   if (method === "GET" && path === "/health") return json({ ok: true, service: "android-store-api", serverTime: new Date().toISOString() });
 
+  // Emergency mode blocks storefront and customer operations, while keeping health and admin recovery available.
+  if (path !== "/api/auth/login" && !path.startsWith("/api/admin/")) {
+    const control = await db`SELECT emergency_mode,reason,changed_at FROM android_store.system_control WHERE id=true`;
+    if (control[0]?.emergency_mode) return fail("EMERGENCY_LOCKDOWN", 503);
+  }
+
+
   if (method === "POST" && path === "/api/auth/register") {
     const b = await bodyOf(req);
     if (typeof b.email !== "string" || !/^\S+@\S+\.\S+$/.test(b.email) || typeof b.password !== "string" || b.password.length < 10 || b.password.length > 128 || typeof b.displayName !== "string" || b.displayName.trim().length < 2) return fail("VALIDATION_ERROR");
@@ -79,6 +86,9 @@ async function handle(req: Request) {
     const rows = await db`SELECT u.id,u.email,u.display_name,u.password_hash,u.status,COALESCE(bool_or(r.name='admin'),false) is_admin FROM android_store.users u LEFT JOIN android_store.user_roles ur ON ur.user_id=u.id LEFT JOIN android_store.roles r ON r.id=ur.role_id WHERE u.email=${b.email.toLowerCase()} GROUP BY u.id`;
     const u = rows[0];
     if (!u || u.status !== "active" || !(await bcrypt.compare(b.password, u.password_hash))) { await securityLog(u?.id ?? null, "login_failed", req, { email: b.email }); return fail("INVALID_CREDENTIALS", 401); }
+    const emergency = await db`SELECT emergency_mode FROM android_store.system_control WHERE id=true`;
+    if (emergency[0]?.emergency_mode && !u.is_admin) return fail("EMERGENCY_LOCKDOWN", 503);
+
     const role = u.is_admin ? "admin" : "user";
     return json({ user: { id: u.id, email: u.email, displayName: u.display_name, role }, token: await tokenFor(u.id, role) });
   }
@@ -139,6 +149,44 @@ async function handle(req: Request) {
     }
 
     const adminUser = await auth(req, true);
+    if (method === "GET" && path === "/api/admin/emergency") {
+      const rows = await db`SELECT emergency_mode,reason,changed_at,changed_by FROM android_store.system_control WHERE id=true`;
+      return json({ emergency: rows[0] || { emergency_mode: false }, checkedAt: new Date().toISOString() });
+    }
+    if (method === "POST" && path === "/api/admin/emergency") {
+      const b = await bodyOf(req);
+      if (typeof b.enabled !== "boolean") return fail("VALIDATION_ERROR");
+      const reason = typeof b.reason === "string" ? b.reason.trim().slice(0,500) : "";
+      const rows = await db`UPDATE android_store.system_control SET emergency_mode=${b.enabled},reason=${reason || (b.enabled ? "Emergency lockdown enabled by administrator" : null)},changed_by=${adminUser.id},changed_at=now() WHERE id=true RETURNING emergency_mode,reason,changed_at,changed_by`;
+      if (!rows[0]) return fail("CONTROL_NOT_INITIALIZED", 503);
+      await db`INSERT INTO android_store.system_events(level,source,message,metadata) VALUES(${b.enabled ? "critical" : "warning"},"emergency-control",${b.enabled ? "EMERGENCY LOCKDOWN ENABLED" : "EMERGENCY LOCKDOWN DISABLED"},${db.json({ actorId: adminUser.id, reason })})`;
+      await audit(adminUser.id, b.enabled ? "emergency.enable" : "emergency.disable", "system", "emergency", { reason });
+      await securityLog(adminUser.id, b.enabled ? "emergency_enabled" : "emergency_disabled", req, { reason });
+      return json({ ok: true, emergency: rows[0] });
+    }
+    if (method === "GET" && path === "/api/admin/terminal") {
+      const started = Date.now();
+      await db`SELECT 1 AS ok`;
+      const latencyMs = Date.now() - started;
+      const [state,metrics,events,security,actions] = await Promise.all([
+        db`SELECT emergency_mode,reason,changed_at FROM android_store.system_control WHERE id=true`,
+        db`SELECT (SELECT count(*) FROM android_store.users) users,(SELECT count(*) FROM android_store.applications WHERE published=true) published_apps,(SELECT count(*) FROM android_store.downloads WHERE downloaded_at>now()-interval '24 hours') downloads_24h,(SELECT count(*) FROM android_store.security_logs WHERE created_at>now()-interval '24 hours' AND event_type='login_failed') failed_logins_24h,(SELECT count(*) FROM android_store.security_logs WHERE created_at>now()-interval '24 hours' AND severity IN ('warning','error','critical')) alerts_24h`,
+        db`SELECT id,level,source,message,metadata,created_at FROM android_store.system_events ORDER BY created_at DESC LIMIT 60`,
+        db`SELECT s.id,s.event_type,s.severity,s.created_at,s.ip::text ip,s.details,u.email FROM android_store.security_logs s LEFT JOIN android_store.users u ON u.id=s.user_id ORDER BY s.created_at DESC LIMIT 40`,
+        db`SELECT a.id,a.action,a.entity_type,a.result,a.created_at,u.email actor_email FROM android_store.audit_logs a LEFT JOIN android_store.users u ON u.id=COALESCE(a.actor_id,a.actor_user_id) ORDER BY a.created_at DESC LIMIT 20`
+      ]);
+      const emergency = state[0] || { emergency_mode: false };
+      const lines = [
+        { level: "info", text: "ANDROID STORE SECURE CONSOLE — read-only command environment" },
+        { level: "info", text: "API: ONLINE | DATABASE: CONNECTED | DB PING: " + latencyMs + "ms" },
+        { level: emergency.emergency_mode ? "critical" : "success", text: "EMERGENCY MODE: " + (emergency.emergency_mode ? "ENABLED — CUSTOMER TRAFFIC BLOCKED" : "DISABLED — NORMAL OPERATIONS") },
+        { level: "info", text: "USERS: " + metrics[0].users + " | PUBLISHED APPS: " + metrics[0].published_apps + " | DOWNLOADS/24H: " + metrics[0].downloads_24h },
+        { level: Number(metrics[0].failed_logins_24h) > 0 ? "warning" : "success", text: "FAILED LOGINS/24H: " + metrics[0].failed_logins_24h + " | SECURITY ALERTS/24H: " + metrics[0].alerts_24h },
+        { level: "info", text: "Last refresh: " + new Date().toISOString() }
+      ];
+      return json({ api: { ok: true, version: 7 }, database: { ok: true, latencyMs }, emergency, metrics: metrics[0], lines, events, securityEvents: security, recentAdminActions: actions, checkedAt: new Date().toISOString() });
+    }
+
     if (method === "GET" && path === "/api/admin/monitor") {
       const started = Date.now();
       await db`SELECT 1 AS ok`;
