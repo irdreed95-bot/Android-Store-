@@ -159,6 +159,188 @@ async function handle(req: Request) {
       await audit(adminUser.id, "activation_codes.generate", "activation_code_batch", created.batchId, { count: created.codes.length, planId: b.planId });
       return json({ ...created, count: created.codes.length, warning: "These codes are shown once. Copy or export them now; only hashes are stored." }, 201);
     }
+
+    if (method === "GET" && path === "/api/admin/codes") {
+      const status = url.searchParams.get("status");
+      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || 100)));
+      if (status && !["available","redeemed","expired","revoked"].includes(status)) return fail("VALIDATION_ERROR");
+      const rows = await db`SELECT c.id,c.status,c.created_at,c.redeemed_at,c.expires_at,u.email redeemed_by,p.name plan_name,b.label batch_label FROM android_store.activation_codes c JOIN android_store.subscription_plans p ON p.id=c.plan_id LEFT JOIN android_store.users u ON u.id=c.redeemed_by LEFT JOIN android_store.activation_code_batches b ON b.id=c.batch_id WHERE (${status}::text IS NULL OR c.status=${status}) ORDER BY c.created_at DESC LIMIT ${limit}`;
+      return json({ items: rows });
+    }
+    const codeRevoke = path.match(/^\\/api\\/admin\\/codes\\/([^/]+)\\/revoke$/);
+    if (method === "POST" && codeRevoke) {
+      if (!uuid(codeRevoke[1])) return fail("VALIDATION_ERROR");
+      const rows = await db`UPDATE android_store.activation_codes SET status='revoked' WHERE id=${codeRevoke[1]} AND status='available' RETURNING id`;
+      if (!rows[0]) return fail("CODE_NOT_AVAILABLE", 409);
+      await audit(adminUser.id, "activation_code.revoke", "activation_code", codeRevoke[1]);
+      return json({ ok: true });
+    }
+
+    if (method === "GET" && path === "/api/admin/apps") {
+      return json({ items: await db`SELECT a.*,c.name category,(SELECT json_build_object('id',v.id,'version_name',v.version_name,'version_code',v.version_code,'published',v.published,'file_size_bytes',v.file_size_bytes) FROM android_store.application_versions v WHERE v.application_id=a.id ORDER BY v.version_code DESC LIMIT 1) latest_version FROM android_store.applications a LEFT JOIN android_store.application_categories c ON c.id=a.category_id ORDER BY a.created_at DESC` });
+    }
+    if (method === "GET" && path === "/api/admin/versions") {
+      return json({ items: await db`SELECT v.*,a.name application_name FROM android_store.application_versions v JOIN android_store.applications a ON a.id=v.application_id ORDER BY v.created_at DESC LIMIT 300` });
+    }
+    const versionMatch = path.match(/^\\/api\\/admin\\/versions\\/([^/]+)$/);
+    if (method === "PATCH" && versionMatch) {
+      if (!uuid(versionMatch[1])) return fail("VALIDATION_ERROR");
+      const b = await bodyOf(req);
+      if (typeof b.published !== "boolean") return fail("VALIDATION_ERROR");
+      const rows = await db`UPDATE android_store.application_versions SET published=${b.published} WHERE id=${versionMatch[1]} RETURNING id,application_id,published`;
+      if (!rows[0]) return fail("VERSION_NOT_FOUND", 404);
+      await audit(adminUser.id, "application.version.publish", "application_version", versionMatch[1], { published: b.published });
+      return json(rows[0]);
+    }
+
+    if (method === "POST" && path === "/api/admin/apps") {
+      const b = await bodyOf(req);
+      if (typeof b.name !== "string" || b.name.trim().length < 2 || b.name.length > 120 ||
+          typeof b.slug !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(b.slug) || b.slug.length > 140 ||
+          typeof b.developer !== "string" || b.developer.length < 2 || b.developer.length > 120 ||
+          typeof b.description !== "string" || b.description.length < 10 || b.description.length > 5000 ||
+          (b.iconUrl !== undefined && b.iconUrl !== null && !/^https:\\/\\//i.test(b.iconUrl)) ||
+          (b.categoryId !== undefined && !uuid(b.categoryId)) ||
+          (b.featured !== undefined && typeof b.featured !== "boolean") ||
+          (b.published !== undefined && typeof b.published !== "boolean")) return fail("VALIDATION_ERROR");
+      const rows = await db`INSERT INTO android_store.applications(slug,name,developer,description,icon_url,category_id,featured,published) VALUES(${b.slug},${b.name.trim()},${b.developer},${b.description},${b.iconUrl ?? null},${b.categoryId ?? null},${b.featured ?? false},${b.published ?? false}) RETURNING *`;
+      await audit(adminUser.id, "application.create", "application", rows[0].id);
+      return json(rows[0], 201);
+    }
+    const appAdminMatch = path.match(/^\\/api\\/admin\\/apps\\/([^/]+)$/);
+    if (method === "PATCH" && appAdminMatch) {
+      if (!uuid(appAdminMatch[1])) return fail("VALIDATION_ERROR");
+      const b = await bodyOf(req);
+      const allowed: Record<string,string> = { name:"name", developer:"developer", description:"description", iconUrl:"icon_url", featured:"featured", published:"published" };
+      const fields: string[] = []; const values: unknown[] = [];
+      for (const [key,column] of Object.entries(allowed)) {
+        if (b[key] !== undefined) {
+          if (["featured","published"].includes(key) && typeof b[key] !== "boolean") return fail("VALIDATION_ERROR");
+          if (["name","developer"].includes(key) && (typeof b[key] !== "string" || b[key].length < 2 || b[key].length > 120)) return fail("VALIDATION_ERROR");
+          if (key === "description" && (typeof b[key] !== "string" || b[key].length < 10 || b[key].length > 5000)) return fail("VALIDATION_ERROR");
+          if (key === "iconUrl" && b[key] !== null && (typeof b[key] !== "string" || !/^https:\\/\\//i.test(b[key]))) return fail("VALIDATION_ERROR");
+          values.push(b[key]); fields.push(column);
+        }
+      }
+      if (!fields.length) return fail("NO_CHANGES");
+      const sets = fields.map((column,i) => `${column}=${values[i]}`);
+      const rows = await db`UPDATE android_store.applications SET ${db.unsafe(sets.join(","))},updated_at=now() WHERE id=${appAdminMatch[1]} RETURNING *`;
+      if (!rows[0]) return fail("APP_NOT_FOUND", 404);
+      await audit(adminUser.id, "application.update", "application", appAdminMatch[1]);
+      return json(rows[0]);
+    }
+    const appVersionsMatch = path.match(/^\\/api\\/admin\\/apps\\/([^/]+)\\/versions$/);
+    if (method === "POST" && appVersionsMatch) {
+      if (!uuid(appVersionsMatch[1])) return fail("VALIDATION_ERROR");
+      const b = await bodyOf(req);
+      if (typeof b.versionName !== "string" || !b.versionName.length || b.versionName.length > 40 ||
+          !Number.isInteger(b.versionCode) || b.versionCode < 1 ||
+          typeof b.fileKey !== "string" || b.fileKey.length < 5 || b.fileKey.length > 500 ||
+          !Number.isInteger(b.fileSizeBytes) || b.fileSizeBytes < 1 || b.fileSizeBytes > 500*1024*1024 ||
+          typeof b.sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(b.sha256) ||
+          (b.minAndroidSdk !== undefined && (!Number.isInteger(b.minAndroidSdk) || b.minAndroidSdk < 21 || b.minAndroidSdk > 40)) ||
+          (b.published !== undefined && typeof b.published !== "boolean")) return fail("VALIDATION_ERROR");
+      const rows = await db`INSERT INTO android_store.application_versions(application_id,version_name,version_code,file_key,storage_path,file_size_bytes,sha256,min_android_sdk,published) VALUES(${appVersionsMatch[1]},${b.versionName},${b.versionCode},${b.fileKey},${b.fileKey},${b.fileSizeBytes},${b.sha256.toLowerCase()},${b.minAndroidSdk ?? null},${b.published ?? false}) RETURNING *`;
+      await audit(adminUser.id, "application.version.create", "application_version", rows[0].id);
+      return json(rows[0], 201);
+    }
+
+    if (method === "POST" && path === "/api/admin/uploads/sign") {
+      const b = await bodyOf(req);
+      if (typeof b.fileName !== "string" || !b.fileName.length || b.fileName.length > 180 ||
+          b.contentType !== "application/vnd.android.package-archive" ||
+          !Number.isInteger(b.sizeBytes) || b.sizeBytes < 1 || b.sizeBytes > 500*1024*1024) return fail("VALIDATION_ERROR");
+      const safeName = b.fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const key = `apps/${crypto.randomUUID().replace(/-/g,"")}/${safeName}`;
+      try {
+        const signed = await storage(`/storage/v1/object/upload/sign/android-store/${key.split("/").map(encodeURIComponent).join("/")}`, { method: "POST", body: JSON.stringify({ upsert: false }) });
+        const signedPath = signed.signedURL || signed.signedUrl || signed.url;
+        if (!signedPath) throw new Error("SIGNED_UPLOAD_URL_MISSING");
+        const uploadUrl = /^https?:\\/\\//i.test(signedPath) ? signedPath : new URL(signedPath.startsWith("/storage/v1/") ? signedPath : "/storage/v1" + (signedPath.startsWith("/") ? signedPath : "/" + signedPath), projectUrl).toString();
+        return json({ key, uploadUrl, expiresInSeconds: 300, requiredHeaders: { "Content-Type": b.contentType }, maxSizeBytes: 500*1024*1024 });
+      } catch (e) { console.error("signed upload URL failed", e); return fail("UPLOAD_STORAGE_UNAVAILABLE", 503); }
+    }
+
+    if (method === "GET" && path === "/api/admin/sources") {
+      return json({ items: await db`SELECT id,name,url,source_type,description,icon_url,enabled,last_synced_at,created_at FROM android_store.sources ORDER BY created_at DESC` });
+    }
+    if (method === "POST" && path === "/api/admin/sources") {
+      const b = await bodyOf(req);
+      if (typeof b.name !== "string" || b.name.length < 2 || b.name.length > 100 ||
+          typeof b.url !== "string" || typeof b.sourceType !== "string" || !["json","fdroid-index","custom-api"].includes(b.sourceType) ||
+          (b.description !== undefined && (typeof b.description !== "string" || b.description.length > 1000)) ||
+          (b.iconUrl !== undefined && !/^https:\\/\\//i.test(b.iconUrl)) ||
+          (b.enabled !== undefined && typeof b.enabled !== "boolean")) return fail("VALIDATION_ERROR");
+      let parsed: URL;
+      try { parsed = new URL(b.url); } catch { return fail("VALIDATION_ERROR"); }
+      const host = parsed.hostname.toLowerCase();
+      if (parsed.protocol !== "https:") return fail("SOURCE_HTTPS_REQUIRED");
+      if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
+          /^(127\\.|10\\.|192\\.168\\.|169\\.254\\.|0\\.)/.test(host) ||
+          /^172\\.(1[6-9]|2\\d|3[01])\\./.test(host) || host === "::1" || host.startsWith("fc") || host.startsWith("fd")) return fail("SOURCE_PRIVATE_HOST_BLOCKED");
+      const rows = await db`INSERT INTO android_store.sources(name,url,source_type,description,icon_url,enabled) VALUES(${b.name},${parsed.toString()},${b.sourceType},${b.description ?? null},${b.iconUrl ?? null},${b.enabled ?? false}) RETURNING *`;
+      await audit(adminUser.id, "source.create", "source", rows[0].id);
+      return json(rows[0], 201);
+    }
+    const sourceMatch = path.match(/^\\/api\\/admin\\/sources\\/([^/]+)$/);
+    if (sourceMatch && uuid(sourceMatch[1]) && method === "PATCH") {
+      const b = await bodyOf(req);
+      if ((b.name !== undefined && (typeof b.name !== "string" || b.name.length < 2 || b.name.length > 100)) ||
+          (b.url !== undefined && (typeof b.url !== "string" || !/^https:\\/\\//i.test(b.url))) ||
+          (b.description !== undefined && b.description !== null && (typeof b.description !== "string" || b.description.length > 1000)) ||
+          (b.enabled !== undefined && typeof b.enabled !== "boolean")) return fail("VALIDATION_ERROR");
+      if (b.url) {
+        const u = new URL(b.url); const h = u.hostname.toLowerCase();
+        if (u.protocol !== "https:" || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || /^(127\\.|10\\.|192\\.168\\.|169\\.254\\.|0\\.)/.test(h) || /^172\\.(1[6-9]|2\\d|3[01])\\./.test(h) || h === "::1" || h.startsWith("fc") || h.startsWith("fd")) return fail("SOURCE_PRIVATE_HOST_BLOCKED");
+      }
+      const rows = await db`UPDATE android_store.sources SET name=COALESCE(${b.name ?? null},name),url=COALESCE(${b.url ?? null},url),description=COALESCE(${b.description ?? null},description),enabled=COALESCE(${b.enabled ?? null},enabled) WHERE id=${sourceMatch[1]} RETURNING *`;
+      if (!rows[0]) return fail("SOURCE_NOT_FOUND", 404);
+      await audit(adminUser.id, "source.update", "source", sourceMatch[1]);
+      return json(rows[0]);
+    }
+    if (method === "DELETE" && sourceMatch && uuid(sourceMatch[1])) {
+      const rows = await db`DELETE FROM android_store.sources WHERE id=${sourceMatch[1]} RETURNING id`;
+      if (!rows[0]) return fail("SOURCE_NOT_FOUND", 404);
+      await audit(adminUser.id, "source.delete", "source", sourceMatch[1]);
+      return json({ ok: true });
+    }
+
+    if (method === "GET" && path === "/api/admin/users") {
+      const search = url.searchParams.get("search");
+      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || 100)));
+      const rows = await db`SELECT id,email,display_name,status,created_at FROM android_store.users WHERE (${search}::text IS NULL OR email::text ILIKE ` + "'%' || " + "${search} || '%' OR display_name ILIKE '%' || ${search} || '%') ORDER BY created_at DESC LIMIT ${limit}`;
+      return json({ items: rows });
+    }
+    if (method === "GET" && path === "/api/admin/subscriptions") {
+      return json({ items: await db`SELECT s.id,s.status,s.starts_at,s.ends_at,u.email,u.display_name,p.name plan_name FROM android_store.subscriptions s JOIN android_store.users u ON u.id=s.user_id JOIN android_store.subscription_plans p ON p.id=s.plan_id ORDER BY s.created_at DESC LIMIT 300` });
+    }
+    const subMatch = path.match(/^\\/api\\/admin\\/subscriptions\\/([^/]+)\\/(extend|revoke)$/);
+    if (subMatch && uuid(subMatch[1]) && method === "POST") {
+      if (subMatch[2] === "extend") {
+        const b = await bodyOf(req);
+        if (!Number.isInteger(b.days) || b.days < 1 || b.days > 3650) return fail("VALIDATION_ERROR");
+        const rows = await db`UPDATE android_store.subscriptions SET ends_at=GREATEST(ends_at,now())+(${b.days}::int * interval '1 day'),status='active',updated_at=now() WHERE id=${subMatch[1]} RETURNING id,user_id,ends_at,status`;
+        if (!rows[0]) return fail("SUBSCRIPTION_NOT_FOUND", 404);
+        await audit(adminUser.id, "subscription.extend", "subscription", subMatch[1], { days: b.days });
+        return json(rows[0]);
+      }
+      const rows = await db`UPDATE android_store.subscriptions SET status='revoked',updated_at=now() WHERE id=${subMatch[1]} AND status='active' RETURNING id,user_id`;
+      if (!rows[0]) return fail("ACTIVE_SUBSCRIPTION_NOT_FOUND", 404);
+      await audit(adminUser.id, "subscription.revoke", "subscription", subMatch[1]);
+      return json({ ok: true });
+    }
+    const userStatusMatch = path.match(/^\\/api\\/admin\\/users\\/([^/]+)\\/status$/);
+    if (method === "PATCH" && userStatusMatch && uuid(userStatusMatch[1])) {
+      const b = await bodyOf(req);
+      if (!["active","suspended","banned"].includes(b.status)) return fail("VALIDATION_ERROR");
+      const rows = await db`UPDATE android_store.users SET status=${b.status},updated_at=now() WHERE id=${userStatusMatch[1]} RETURNING id,email,status`;
+      if (!rows[0]) return fail("USER_NOT_FOUND", 404);
+      await audit(adminUser.id, "user.status.update", "user", userStatusMatch[1], { status: b.status });
+      return json(rows[0]);
+    }
+    if (method === "GET" && path === "/api/admin/audit") {
+      return json({ items: await db`SELECT a.*,u.email actor_email FROM android_store.audit_logs a LEFT JOIN android_store.users u ON u.id=a.actor_id ORDER BY a.created_at DESC LIMIT 300` });
+    }
   }
   return fail("NOT_FOUND", 404);
 }
