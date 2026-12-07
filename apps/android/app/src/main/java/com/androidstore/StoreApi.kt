@@ -92,7 +92,7 @@ class StoreApi(private val context: Context) {
             }
             if (!parsed.scheme.equals("https", ignoreCase = true) || parsed.host.isNullOrBlank() ||
                 parsed.rawUserInfo != null || parsed.rawQuery != null || parsed.rawFragment != null ||
-                (parsed.path.isNotBlank() && parsed.path != "/")) {
+                (parsed.path.isNotBlank() && parsed.path != "/" && parsed.path != "/functions/v1/android-store-api")) {
                 throw StoreApiException(0, "رابط API غير صالح. استخدم رابط Android Store API الكامل.")
             }
             val connection = try {
