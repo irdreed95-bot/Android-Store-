@@ -2,6 +2,11 @@ name: Android Debug APK
 on:
   workflow_dispatch:
   push:
+    branches: [main, feat/supabase-edge-api]
+    paths:
+      - 'apps/android/**'
+      - '.github/workflows/android-build.yml'
+  pull_request:
     branches: [main]
     paths:
       - 'apps/android/**'

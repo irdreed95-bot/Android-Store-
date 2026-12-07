@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -93,6 +95,7 @@ private fun StoreHome() {
     val scope = rememberCoroutineScope()
     var baseUrl by remember { mutableStateOf(api.baseUrl) }
     var search by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("") }
     var apps by remember { mutableStateOf<List<StoreApp>>(emptyList()) }
     var selectedApp by remember { mutableStateOf<StoreApp?>(null) }
     var selectedTab by remember { mutableStateOf(0) }
@@ -109,10 +112,10 @@ private fun StoreHome() {
     var password by remember { mutableStateOf("") }
     var activationCode by remember { mutableStateOf("") }
 
-    suspend fun refreshApps(term: String = search) {
+    suspend fun refreshApps(term: String = search, category: String = selectedCategory) {
         if (api.baseUrl.isBlank()) { apps = emptyList(); return }
         loading = true
-        try { apps = api.apps(term); message = "" }
+        try { apps = api.apps(term, category); message = "" }
         catch (e: Exception) { message = e.message ?: "تعذر الاتصال بالمتجر" }
         finally { loading = false }
     }
@@ -123,7 +126,7 @@ private fun StoreHome() {
     }
 
     LaunchedEffect(api.baseUrl) { refreshApps("") }
-    LaunchedEffect(search, api.baseUrl) { delay(350); refreshApps(search) }
+    LaunchedEffect(search, selectedCategory, api.baseUrl) { delay(250); refreshApps(search, selectedCategory) }
     LaunchedEffect(token) { refreshSubscription() }
 
     fun startDownload(app: StoreApp) {
@@ -143,7 +146,7 @@ private fun StoreHome() {
         containerColor = Ink,
         bottomBar = {
             NavigationBar(modifier = Modifier.navigationBarsPadding(), containerColor = Color(0xFF0D1222), tonalElevation = 0.dp) {
-                listOf("المتجر" to "⌂", "حسابي" to "◉", "الإعدادات" to "⚙").forEachIndexed { index, item ->
+                listOf("اكتشف" to "⌂", "حسابي" to "◉", "الإعدادات" to "⚙").forEachIndexed { index, item ->
                     NavigationBarItem(selected = selectedTab == index, onClick = { selectedTab = index; selectedApp = null },
                         icon = { Text(item.second, fontSize = 21.sp) }, label = { Text(item.first, fontSize = 11.sp) })
                 }
@@ -177,8 +180,8 @@ private fun StoreHome() {
                 item {
                     PanelCard {
                         Text("رابط خادم المتجر", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        Text("أدخل عنوان API الأساسي فقط، مثل https://api.example.com — لا تضف /api أو /health أو مساراً بعد النطاق.", color = Muted, fontSize = 12.sp)
-                        OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("https://your-api-domain.example") })
+                        Text("رابط Android Store API الكامل مضبوط تلقائياً. لا تحذف المسار /functions/v1/android-store-api ولا تضف /api أو /health.", color = Muted, fontSize = 12.sp)
+                        OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("https://oiqoylfqlmgubgxugvxb.supabase.co/functions/v1/android-store-api") })
                         Button(onClick = {
                             scope.launch {
                                 testingConnection = true
@@ -264,6 +267,19 @@ private fun StoreHome() {
                     OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
                         shape = RoundedCornerShape(16.dp), placeholder = { Text("ابحث عن تطبيق أو لعبة", color = Muted) },
                         leadingIcon = { Text("⌕", color = Electric, fontSize = 25.sp) })
+                }
+                item {
+                    val categories = listOf("" to "الكل", "mod-apps" to "تطبيقات MOD", "mod-games" to "ألعاب MOD", "open-source-apps" to "مفتوحة المصدر", "open-source-games" to "ألعاب مفتوحة", "system-tools" to "أدوات النظام")
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        categories.forEach { (slug, label) ->
+                            val active = selectedCategory == slug
+                            Box(Modifier.clip(RoundedCornerShape(22.dp)).background(if (active) Electric else Panel)
+                                .border(1.dp, if (active) Electric else Color(0xFF2A3552), RoundedCornerShape(22.dp))
+                                .clickable { selectedCategory = slug }.padding(horizontal = 15.dp, vertical = 9.dp)) {
+                                Text(label, color = if (active) Ink else Color(0xFFDCE2F7), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                 }
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
