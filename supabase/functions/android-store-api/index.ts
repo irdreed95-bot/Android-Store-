@@ -321,7 +321,7 @@ async function handle(req: Request) {
         const signed = await storage("/storage/v1/object/upload/sign/android-store-icons/" + key.split("/").map(encodeURIComponent).join("/"), { method: "POST", body: JSON.stringify({ upsert: false }) });
         const signedPath = signed.signedURL || signed.signedUrl || signed.url;
         if (!signedPath) throw new Error("SIGNED_UPLOAD_URL_MISSING");
-        const uploadUrl = /^https?:\\/\\//i.test(signedPath) ? signedPath : new URL(signedPath.startsWith("/storage/v1/") ? signedPath : "/storage/v1" + (signedPath.startsWith("/") ? signedPath : "/" + signedPath), projectUrl).toString();
+        const uploadUrl = /^https?:\/\//i.test(signedPath) ? signedPath : new URL(signedPath.startsWith("/storage/v1/") ? signedPath : "/storage/v1" + (signedPath.startsWith("/") ? signedPath : "/" + signedPath), projectUrl).toString();
         const publicUrl = new URL("/storage/v1/object/public/android-store-icons/" + key.split("/").map(encodeURIComponent).join("/"), projectUrl).toString();
         return json({ key, uploadUrl, publicUrl, expiresInSeconds: 300, requiredHeaders: { "Content-Type": b.contentType } });
       } catch (e) { console.error("icon upload signing failed", e); return fail("ICON_STORAGE_UNAVAILABLE", 503); }
