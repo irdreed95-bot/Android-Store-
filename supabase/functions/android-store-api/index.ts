@@ -363,12 +363,12 @@ async function handle(req: Request) {
       await audit(adminUser.id, "subscription.revoke", "subscription", subMatch[1]);
       return json({ ok: true });
     }
-    const userCredentialsMatch = path.match(/^\\/api\\/admin\\/users\\/([^/]+)\\/credentials$/);
+    const userCredentialsMatch = path.match(/^\/api\/admin\/users\/([^/]+)\/credentials$/);
     if (method === "PATCH" && userCredentialsMatch && uuid(userCredentialsMatch[1])) {
       const b = await bodyOf(req);
       const email = b.email === undefined ? undefined : String(b.email).trim().toLowerCase();
       const password = b.password;
-      if (email !== undefined && !/^\\S+@\\S+\\.\\S+$/.test(email)) return fail("INVALID_EMAIL");
+      if (email !== undefined && !/^\S+@\S+\.\S+$/.test(email)) return fail("INVALID_EMAIL");
       if (password !== undefined && (typeof password !== "string" || password.length < 10 || password.length > 128)) return fail("PASSWORD_POLICY");
       if (email === undefined && password === undefined) return fail("NO_CHANGES");
       const rows = await db.begin(async tx => {
@@ -410,6 +410,7 @@ Deno.serve(async (req: Request) => {
     const message = String(error?.message || "");
     if (message.includes("INVALID_OR_UNAVAILABLE_CODE")) return fail("INVALID_OR_UNAVAILABLE_CODE");
     if (message.includes("PLAN_NOT_FOUND")) return fail("PLAN_NOT_FOUND", 404);
+    if (message.includes("EMAIL_EXISTS")) return fail("EMAIL_EXISTS", 409);
     if (message.includes("EMAIL_EXISTS")) return fail("EMAIL_EXISTS", 409);
     if (error?.code === "23505") return fail("DUPLICATE_RESOURCE", 409);
     return fail("INTERNAL_ERROR", 500);
