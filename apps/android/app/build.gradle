@@ -1,6 +1,6 @@
 plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android'; id 'org.jetbrains.kotlin.plugin.compose' }
 
-def storeApiUrl = project.findProperty('ANDROID_STORE_API_URL') ?: ''
+def storeApiUrl = project.findProperty('ANDROID_STORE_API_URL') ?: 'https://oiqoylfqlmgubgxugvxb.supabase.co/functions/v1/android-store-api'
 
 android {
     namespace 'com.androidstore'
