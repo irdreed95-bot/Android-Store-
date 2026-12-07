@@ -53,7 +53,7 @@ async function storage(path: string, init: RequestInit = {}) {
 async function handle(req: Request) {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   const url = new URL(req.url);
-  const path = url.pathname.replace(/^\\/functions\\/v1\\/android-store-api/, "").replace(/\\/$/, "") || "/";
+  const path = url.pathname.replace(/^\/functions\/v1\/android-store-api/, "").replace(/\/$/, "") || "/";
   const method = req.method;
   if (method === "GET" && path === "/health") return json({ ok: true, service: "android-store-api", serverTime: new Date().toISOString() });
 
@@ -83,7 +83,7 @@ async function handle(req: Request) {
     const rows = await db`SELECT a.id,a.slug,a.name,a.developer,a.description,a.icon_url,a.featured,c.name category,c.slug category_slug,(SELECT json_build_object('id',v.id,'versionName',v.version_name,'versionCode',v.version_code,'sizeBytes',v.file_size_bytes,'sha256',v.sha256,'minAndroidSdk',v.min_android_sdk) FROM android_store.application_versions v WHERE v.application_id=a.id AND v.published=true ORDER BY v.version_code DESC LIMIT 1) latest_version FROM android_store.applications a LEFT JOIN android_store.application_categories c ON c.id=a.category_id WHERE a.published=true AND (${term}::text IS NULL OR a.name ILIKE '%'||${term}||'%' OR a.description ILIKE '%'||${term}||'%') AND (${category}::text IS NULL OR c.slug=${category}) AND (${featured}::text IS NULL OR a.featured=(${featured}='true')) ORDER BY a.featured DESC,a.updated_at DESC LIMIT 100`;
     return json({ items: rows });
   }
-  const appMatch = path.match(/^\\/api\\/apps\\/([^/]+)$/);
+  const appMatch = path.match(/^\/api\/apps\/([^/]+)$/);
   if (method === "GET" && appMatch) {
     const rows = await db`SELECT a.id,a.slug,a.name,a.developer,a.description,a.icon_url,a.featured,c.name category,c.slug category_slug,(SELECT json_agg(json_build_object('id',v.id,'versionName',v.version_name,'versionCode',v.version_code,'sizeBytes',v.file_size_bytes,'minAndroidSdk',v.min_android_sdk) ORDER BY v.version_code DESC) FROM android_store.application_versions v WHERE v.application_id=a.id AND v.published=true) versions FROM android_store.applications a LEFT JOIN android_store.application_categories c ON c.id=a.category_id WHERE a.slug=${decodeURIComponent(appMatch[1])} AND a.published=true`;
     return rows[0] ? json(rows[0]) : fail("APP_NOT_FOUND", 404);
@@ -116,7 +116,7 @@ async function handle(req: Request) {
       await audit(user.id, "subscription.redeem", "subscription", result.id);
       return json({ ok: true, subscription: result });
     }
-    const downloadMatch = path.match(/^\\/api\\/downloads\\/([^/]+)$/);
+    const downloadMatch = path.match(/^\/api\/downloads\/([^/]+)$/);
     if (method === "POST" && downloadMatch) {
       const subs = await db`SELECT id FROM android_store.subscriptions WHERE user_id=${user.id} AND status='active' AND starts_at<=now() AND ends_at>now() ORDER BY ends_at DESC LIMIT 1`;
       if (!subs[0]) return fail("ACTIVE_SUBSCRIPTION_REQUIRED", 402);
