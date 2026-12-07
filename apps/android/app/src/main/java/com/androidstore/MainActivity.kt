@@ -51,6 +51,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -236,7 +238,7 @@ private fun StoreHome() {
                 item {
                     val app = selectedApp!!
                     PanelCard {
-                        AppMark(app.name, Modifier.size(82.dp))
+                        AppMark(app.name, app.iconUrl, Modifier.size(112.dp))
                         Text(app.name, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
                         Text(app.developer, color = Cyan, fontSize = 12.sp)
                         Text(app.description, color = Muted, fontSize = 13.sp)
@@ -355,9 +357,17 @@ private fun PanelCard(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun AppMark(name: String, modifier: Modifier = Modifier) {
+private fun AppMark(name: String, iconUrl: String? = null, modifier: Modifier = Modifier) {
     Box(modifier.clip(RoundedCornerShape(19.dp)).background(Brush.linearGradient(listOf(Electric, Cyan))), contentAlignment = Alignment.Center) {
         Text(name.take(1).uppercase(), color = Ink, fontSize = 30.sp, fontWeight = FontWeight.Black)
+        if (!iconUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = iconUrl,
+                contentDescription = name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(19.dp))
+            )
+        }
     }
 }
 
@@ -366,7 +376,7 @@ private fun AppRow(app: StoreApp, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(19.dp)).background(Panel)
         .border(1.dp, Color(0xFF263250), RoundedCornerShape(19.dp)).clickable(onClick = onClick).padding(13.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        AppMark(app.name, Modifier.size(58.dp))
+        AppMark(app.name, app.iconUrl, Modifier.size(58.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(app.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             Text(app.developer, color = Cyan, fontSize = 10.sp)
