@@ -65,13 +65,21 @@ function sourceText(value: any): string {
 }
 function safeSourceUrl(value: string): URL {
   const u = new URL(value);
-  const h = u.hostname.toLowerCase();
+  const h = u.hostname.toLowerCase().replace(/^\\[|\\]$/g, "");
+  const ipv4 = h.match(/^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$/);
+  let privateV4 = false;
+  if (ipv4) {
+    const [a,b] = ipv4.slice(1).map(Number);
+    privateV4 = a===0 || a===10 || a===127 || a>=224 ||
+      (a===169 && b===254) || (a===172 && b>=16 && b<=31) ||
+      (a===192 && b===168);
+  }
+  const privateV6 = h === "::" || h === "::1" ||
+    /^f[cd][0-9a-f:]*$/i.test(h) || /^fe[89ab][0-9a-f:]*$/i.test(h) ||
+    /^::ffff:(?:127|10|192\\.168)[:.]/i.test(h);
   if (u.protocol !== "https:" || u.username || u.password ||
       h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") ||
-      /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h) ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(h) || h === "::1" || /^\[?(?:fc|fd)[0-9a-f:]+\]?$/i.test(h)) {
-    throw new Error("SOURCE_URL_BLOCKED");
-  }
+      privateV4 || privateV6) throw new Error("SOURCE_URL_BLOCKED");
   return u;
 }
 async function fetchSourceJson(source: any): Promise<{apps:any[], baseUrl:string}> {
@@ -128,9 +136,9 @@ async function fetchSourceJson(source: any): Promise<{apps:any[], baseUrl:string
         if (!response.ok) throw new Error("SOURCE_HTTP_" + response.status);
         safeSourceUrl(response.url || candidate.toString());
         const length = Number(response.headers.get("content-length") || 0);
-        if (length > 80 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE_" + indexName);
+        if (length > 256 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE_" + indexName);
         const raw = await response.text();
-        if (raw.length > 80 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE_" + indexName);
+        if (raw.length > 256 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE_" + indexName);
         const data = JSON.parse(raw);
         if (indexName === "index-v1.json") return parseFdroidV1(data);
         const packages = data?.packages;
@@ -170,8 +178,9 @@ async function fetchSourceJson(source: any): Promise<{apps:any[], baseUrl:string
     throw lastError || new Error("FDROID_INDEX_UNAVAILABLE");
   }
 
-  const response = await fetch(original, { headers: { "Accept": "application/json" }, signal: AbortSignal.timeout(18000), redirect: "error" });
+  const response = await fetch(original, { headers: { "Accept": "application/json" }, signal: AbortSignal.timeout(45000), redirect: "follow" });
   if (!response.ok) throw new Error("SOURCE_HTTP_" + response.status);
+  safeSourceUrl(response.url || original.toString());
   const length = Number(response.headers.get("content-length") || 0);
   if (length > 12 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE");
   const raw = await response.text();
@@ -611,7 +620,7 @@ async function handle(req: Request) {
           (b.enabled !== undefined && typeof b.enabled !== "boolean")) return fail("VALIDATION_ERROR");
       if (b.url) {
         const u = new URL(b.url); const h = u.hostname.toLowerCase();
-        if (u.protocol !== "https:" || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h) || h === "::1" || h.startsWith("fc") || h.startsWith("fd")) return fail("SOURCE_PRIVATE_HOST_BLOCKED");
+        if (u.protocol !== "https:" || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h) || h === "::1" || /^f[cd][0-9a-f:]*$/i.test(h) || /^fe[89ab][0-9a-f:]*$/i.test(h)) return fail("SOURCE_PRIVATE_HOST_BLOCKED");
       }
       const rows = await db`UPDATE android_store.sources SET name=COALESCE(${b.name ?? null},name),url=COALESCE(${b.url ?? null},url),description=COALESCE(${b.description ?? null},description),enabled=COALESCE(${b.enabled ?? null},enabled) WHERE id=${sourceMatch[1]} RETURNING *`;
       if (!rows[0]) return fail("SOURCE_NOT_FOUND", 404);
