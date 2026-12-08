@@ -69,7 +69,7 @@ function safeSourceUrl(value: string): URL {
   if (u.protocol !== "https:" || u.username || u.password ||
       h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") ||
       /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h) ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(h) || h === "::1" || h.startsWith("fc") || h.startsWith("fd")) {
+      /^172\.(1[6-9]|2\d|3[01])\./.test(h) || h === "::1" || /^\[?(?:fc|fd)[0-9a-f:]+\]?$/i.test(h)) {
     throw new Error("SOURCE_URL_BLOCKED");
   }
   return u;
@@ -91,10 +91,11 @@ async function fetchSourceJson(source: any): Promise<{apps:any[], baseUrl:string
       if (!previous || Number(entry.versionCode || 0) > Number(previous.versionCode || 0)) newest.set(packageName,entry);
     }
     const apps = Array.from(newest.entries()).map(([packageName,entry]:[string,any]) => {
-      const iconRaw = entry.icon || entry.iconName;
+      const iconRaw = entry.iconName || entry.icon;
       const icon = typeof iconRaw === "string" ? iconRaw.trim() : "";
       const iconUrl = /^https:\/\//i.test(icon) ? icon :
-        new URL("icons-640/" + encodeURIComponent(packageName) + ".png", base).toString();
+        icon ? new URL("icons-640/" + icon.replace(/^\/+/, "").split("/").map(encodeURIComponent).join("/"), base).toString()
+        : new URL("icons-640/" + encodeURIComponent(packageName) + ".png", base).toString();
       return {
         name: sourceText(entry.name) || packageName,
         packageName,
@@ -122,13 +123,14 @@ async function fetchSourceJson(source: any): Promise<{apps:any[], baseUrl:string
         const response = await fetch(candidate, {
           headers: { "Accept": "application/json", "Accept-Encoding": "gzip" },
           signal: AbortSignal.timeout(18000),
-          redirect: "error"
+          redirect: "follow"
         });
         if (!response.ok) throw new Error("SOURCE_HTTP_" + response.status);
+        safeSourceUrl(response.url || candidate.toString());
         const length = Number(response.headers.get("content-length") || 0);
-        if (length > 28 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE_" + indexName);
+        if (length > 80 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE_" + indexName);
         const raw = await response.text();
-        if (raw.length > 28 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE_" + indexName);
+        if (raw.length > 80 * 1024 * 1024) throw new Error("SOURCE_TOO_LARGE_" + indexName);
         const data = JSON.parse(raw);
         if (indexName === "index-v1.json") return parseFdroidV1(data);
         const packages = data?.packages;
@@ -522,6 +524,7 @@ async function handle(req: Request) {
             const icon=iconValue(app.iconUrl);
             let iconUrl:string|null=null;
             if(icon && /^https:\/\//i.test(icon)) iconUrl=icon;
+            else if(icon && source.source_type==="fdroid-index") iconUrl=new URL("icons-640/"+icon.replace(/^\/+/, "").split("/").map(encodeURIComponent).join("/"),fetched.baseUrl).toString();
             else if(packageName && source.source_type==="fdroid-index") iconUrl=new URL("icons-640/"+encodeURIComponent(packageName)+".png",fetched.baseUrl).toString();
             else if(icon) { try { iconUrl=new URL(icon.replace(/^\/+/, ""),fetched.baseUrl).toString(); } catch {} }
             let externalDownloadUrl:string|null=null;
