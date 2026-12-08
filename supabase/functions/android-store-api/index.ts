@@ -87,35 +87,56 @@ async function fetchSourceJson(source: any): Promise<{apps:any[], baseUrl:string
   const base = new URL(original.toString().endsWith("/") ? original.toString() : original.toString() + "/");
 
   const parseFdroidV1 = (data:any) => {
-    const list = Array.isArray(data?.packages) ? data.packages : null;
-    if (!list) throw new Error("FDROID_V1_FORMAT_UNSUPPORTED");
-    // v1 contains one row per APK version, not one row per app.
-    // Keep only the newest row for each packageName.
-    const newest = new Map<string,any>();
-    for (const entry of list) {
-      const packageName = String(entry.packageName || entry.package_name || "").trim();
-      if (!packageName) continue;
-      const previous = newest.get(packageName);
-      if (!previous || Number(entry.versionCode || 0) > Number(previous.versionCode || 0)) newest.set(packageName,entry);
+    const rawPackages = data?.packages;
+    if (!rawPackages || typeof rawPackages !== "object") throw new Error("FDROID_V1_FORMAT_UNSUPPORTED");
+    const metadataRows = Array.isArray(data?.apps) ? data.apps : [];
+    const metadataByPackage = new Map<string,any>();
+    for (const app of metadataRows) {
+      const packageName = String(app.packageName || app.package_name || "").trim();
+      if (packageName) metadataByPackage.set(packageName, app);
     }
-    const apps = Array.from(newest.entries()).map(([packageName,entry]:[string,any]) => {
-      const iconRaw = entry.iconName || entry.icon;
+    const versionRows: Array<{packageName:string; version:any}> = [];
+    if (Array.isArray(rawPackages)) {
+      for (const item of rawPackages) {
+        const packageName = String(item?.packageName || item?.package_name || "").trim();
+        if (packageName) versionRows.push({packageName,version:item});
+      }
+    } else {
+      for (const [packageName, versions] of Object.entries(rawPackages)) {
+        const rows = Array.isArray(versions) ? versions : [versions];
+        for (const version of rows) if (version && typeof version === "object") {
+          versionRows.push({packageName,version});
+        }
+      }
+    }
+    const newest = new Map<string,any>();
+    for (const {packageName,version} of versionRows) {
+      const previous = newest.get(packageName);
+      if (!previous || Number(version.versionCode || 0) > Number(previous.versionCode || 0)) newest.set(packageName,version);
+    }
+    const apps = Array.from(newest.entries()).map(([packageName,version]:[string,any]) => {
+      const metadata = metadataByPackage.get(packageName) || {};
+      const localized = metadata.localized || {};
+      const english = localized["en-US"] || localized.en || Object.values(localized)[0] || {};
+      const iconRaw = metadata.iconName || metadata.icon || english.icon || "";
       const icon = typeof iconRaw === "string" ? iconRaw.trim() : "";
       const iconUrl = /^https:\/\//i.test(icon) ? icon :
         icon ? new URL("icons-640/" + icon.replace(/^\/+/, "").split("/").map(encodeURIComponent).join("/"), base).toString()
         : new URL("icons-640/" + encodeURIComponent(packageName) + ".png", base).toString();
+      const name = sourceText(metadata.name || english.name || metadata.title) || packageName;
+      const summary = sourceText(metadata.short_description || metadata.summary || english.summary);
+      const description = sourceText(metadata.full_description || metadata.description || english.description);
       return {
-        name: sourceText(entry.name) || packageName,
-        packageName,
-        developer: sourceText(entry.authorName || entry.author || entry.developer) || "Unknown",
-        description: sourceText(entry.description) || sourceText(entry.summary) || ("Open-source Android application: " + packageName),
-        shortDescription: sourceText(entry.summary) || packageName,
+        name, packageName,
+        developer: sourceText(metadata.authorName || metadata.author_name || metadata.author || english.author) || "Unknown",
+        description: description || summary || ("Open-source Android application: " + packageName),
+        shortDescription: summary || name,
         iconUrl,
-        versionName: entry.versionName || null,
-        versionCode: Number(entry.versionCode || 0) || null,
-        apkName: entry.apkName || null,
-        apkHash: entry.hash || null,
-        apkSize: Number(entry.size || 0) || null
+        versionName: version.versionName || null,
+        versionCode: Number(version.versionCode || 0) || null,
+        apkName: version.apkName || null,
+        apkHash: String(version.hash || ""),
+        apkSize: Number(version.size || 0) || null
       };
     });
     return {apps,baseUrl:base.toString()};
