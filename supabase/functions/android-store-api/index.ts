@@ -130,7 +130,7 @@ async function fetchSourceJson(source: any): Promise<{apps:any[], baseUrl:string
         const candidate = new URL(indexName, base);
         const response = await fetch(candidate, {
           headers: { "Accept": "application/json", "Accept-Encoding": "gzip" },
-          signal: AbortSignal.timeout(18000),
+          signal: AbortSignal.timeout(45000),
           redirect: "follow"
         });
         if (!response.ok) throw new Error("SOURCE_HTTP_" + response.status);
